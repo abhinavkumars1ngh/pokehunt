@@ -105,7 +105,7 @@ export function Creature({
   if (species && !mystery && species.num > 0 && failed !== species.id) {
     const filename = "Spr_5b_" + String(species.num).padStart(3, "0") + ".png";
     const bundled = ["bulbasaur","charmander","squirtle","pikachu","eevee","gastly","dratini","chikorita","cyndaquil","totodile","mareep","ralts","riolu","gible","lucario","snorlax","lapras","arcanine"].includes(species.id);
-    const archive = species.num <= 649 && archiveFailed !== species.id;
+    const archive = !bundled && species.num <= 649 && archiveFailed !== species.id;
     return <div className="creature-art"><img
       alt={species.name}
       width={192} height={192}
@@ -805,8 +805,8 @@ function Pokedex() {
                 <span>UNDISCOVERED</span>
               )}
             </div>
-            <Creature species={p.species} mystery={!owned.has(p.species.id)} />
-            <h3>{owned.has(p.species.id) ? p.species.name : "???"}</h3>
+            <Creature species={p.species} />
+            <h3>{p.species.name}</h3>
             <div className="actions">
               {owned.has(p.species.id) ? (
                 p.species.types.map((t) => (
