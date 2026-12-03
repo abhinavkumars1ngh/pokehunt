@@ -5,6 +5,7 @@ import { validIdentity, newToken, hashToken } from "../src/lib/security";
 import { parseEncounter } from "../src/lib/qr";
 import {
   claim,
+  gymBattlesOpen,
   casualSet,
   validateSets,
   ownedSets,
@@ -319,4 +320,11 @@ it("allocates six distinct station catches under concurrent scans and never rero
   const repeat = await claim(otherId,stations[0].token);
   expect(repeat.capture.id).toBe(draws[0].capture.id);
   expect(repeat.points).toBe(0);
+});
+
+it("opens gyms during hunting and battling and honors the event pause", () => {
+  for (const phase of ["REGISTRATION", "HUNTING", "BATTLING", "FINALS", "COMPLETED"]) {
+    expect(gymBattlesOpen({phase, paused:false})).toBe(["HUNTING","BATTLING"].includes(phase));
+    expect(gymBattlesOpen({phase, paused:true})).toBe(false);
+  }
 });

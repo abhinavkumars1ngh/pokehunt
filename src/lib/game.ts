@@ -3,6 +3,9 @@ import { Dex, Teams, TeamValidator } from "pokemon-showdown";
 import { db, ensure, transaction, log } from "./db";
 import { hashToken } from "./security";
 import type { PokemonSet } from "pokemon-showdown/dist/sim/teams";
+export function gymBattlesOpen(event: { phase: string; paused: boolean }) {
+  return !event.paused && (event.phase === "HUNTING" || event.phase === "BATTLING");
+}
 export const FORMAT = "gen9ou";
 export function casualSet(speciesId: string): PokemonSet {
   const species = Dex.species.get(speciesId);

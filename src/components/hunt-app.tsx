@@ -1597,7 +1597,7 @@ function Guide({ page }: { page: string }) {
             </p>
             <h2>04. Earn your badge</h2>
             <p>
-              Challenge an available Gym Leader during the battling phase. Once
+              Challenge an available Gym Leader during hunting or battling. Once
               accepted, enter the arena from your challenge queue. Each turn
               allows 120 seconds; this also covers temporary disconnections. If
               both players time out, the match is a tie. Service interruptions

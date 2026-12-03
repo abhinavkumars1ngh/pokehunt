@@ -7,7 +7,7 @@ import { PDFDocument, StandardFonts } from "pdf-lib";
 import { db, ensure, AppError, transaction, log } from "@/lib/db";
 import { currentUser, requireRole, sameOrigin, rateLimit } from "@/lib/auth";
 import { gymEntryCode, newToken, hashToken, tokenSchema } from "@/lib/security";
-import { casualSet, claim, ownedSets, Teams, validateSets } from "@/lib/game";
+import { gymBattlesOpen, casualSet, claim, ownedSets, Teams, validateSets } from "@/lib/game";
 import type { PokemonSet } from "pokemon-showdown/dist/sim/teams";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -246,7 +246,7 @@ async function handle(req: NextRequest) {
             where: { id: "campus" },
           });
           ensure(
-            !event.paused && event.phase === "BATTLING",
+            gymBattlesOpen(event),
             "Gym challenges are not open.",
           );
           const gym = await tx.gym.findUniqueOrThrow({
@@ -360,7 +360,7 @@ async function handle(req: NextRequest) {
               where: { id: "campus" },
             });
             ensure(
-              !event.paused && event.phase === "BATTLING",
+              gymBattlesOpen(event),
               "Battles are not open.",
             );
             const freshGym = await tx.gym.findUniqueOrThrow({
