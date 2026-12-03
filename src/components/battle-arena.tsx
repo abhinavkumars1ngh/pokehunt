@@ -1,5 +1,23 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import eventSpecies from "../lib/event-species.json";
+
+const scenery: Record<string, string> = {
+  normal: "route.png", fire: "volcanocave.png", water: "deepsea.png",
+  electric: "thunderplains.png", grass: "forest.png", ice: "icecave.png",
+  fighting: "gen3-arena.png", poison: "dampcave.png", ground: "desert.png",
+  flying: "mountain.png", psychic: "space.jpg", bug: "gen3-forest.png",
+  rock: "earthycave.png", ghost: "gen4-cave.png", dragon: "river.png",
+  dark: "gen4-indoors.png", steel: "city.png", fairy: "meadow.png",
+};
+
+function FighterSprite({name}: {name: string}) {
+  const species = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const src = eventSpecies.includes(species) ? `/sprites/${species}.png`
+    : `https://play.pokemonshowdown.com/sprites/gen5/${species}.png`;
+  return <img className="battle-sprite" src={src} alt={name} />;
+}
+
 type Request = {
   rqid: number;
   wait?: boolean;
@@ -20,6 +38,7 @@ type Request = {
   };
 };
 export function BattleArena({ id }: { id: string }) {
+  const [gymType, setGymType] = useState("");
   const ws = useRef<WebSocket | null>(null);
   const [connection, setConnection] = useState("Connecting");
   const [error, setError] = useState("");
@@ -55,7 +74,7 @@ export function BattleArena({ id }: { id: string }) {
             setOrder(r.side?.pokemon.map((_, i) => i + 1).join("") || "1");
         }
         const p = line.split("|");
-        if (p[1] === "switch" || p[1] === "drag")
+        if (p[1] === "switch" || p[1] === "drag" || p[1] === "replace")
           setCombatants((c) => ({
             ...c,
             [p[2].slice(0, 2)]: { name: p[3].split(",")[0], hp: p[4] },
@@ -72,6 +91,17 @@ export function BattleArena({ id }: { id: string }) {
         ),
       );
     }
+    // Older Mac hosts expose the gym through battle history and the gym directory.
+    async function resolveScenery(type?: string) {
+      if (type) { if (!disposed) setGymType(type); return; }
+      const [history, gyms] = await Promise.all(["/api/battles", "/api/gyms"].map(async url => {
+        const r = await fetch(url);
+        return r.ok ? r.json() : [];
+      }));
+      const name = history.find((b: {id:string})=>b.id === id)?.gym?.name;
+      const matches = gyms.filter((g:{name:string})=>g.name === name);
+      if (!disposed && matches.length === 1) setGymType(matches[0].type);
+    }
     async function connect() {
       try {
         const response = await fetch(`/api/battles/${id}/join`, {
@@ -87,6 +117,7 @@ export function BattleArena({ id }: { id: string }) {
             statusResponse.ok &&
             ["FINISHED", "CANCELLED"].includes(status.status)
           ) {
+            void resolveScenery(status.gymType).catch(()=>{});
             const historyResponse = await fetch(`/api/battles/${id}/events`);
             if (historyResponse.ok)
               for (const event of await historyResponse.json()) consume(event);
@@ -98,6 +129,7 @@ export function BattleArena({ id }: { id: string }) {
           throw new Error(auth.error);
         }
         if (disposed) return;
+        void resolveScenery(auth.gymType).catch(()=>{});
         const socket = new WebSocket(auth.url);
         ws.current = socket;
         socket.onopen = () => {
@@ -159,16 +191,17 @@ export function BattleArena({ id }: { id: string }) {
           {connection} · {Math.max(0, Math.ceil((deadline - now) / 1000))}s
         </span>
       </div>
-      <div className="battle-field">
+      <div className="battle-field" style={{backgroundImage: `url(/arenas/${scenery[gymType.trim().toLowerCase()] || "route.png"})`}}>
         {Object.entries(combatants).map(([slot, p]) => (
           <div className={`fighter ${slot}`} key={slot}>
-            <div className="creature">✦</div>
+            {p.name && <FighterSprite name={p.name} />}
+            <div className="battle-vitals">
             <h2>{p.name}</h2>
             <progress
               max={Number(p.hp?.split("/")[1]?.split(" ")[0]) || 100}
               value={Number(p.hp?.split("/")[0]) || 0}
             />
-            <p>{p.hp}</p>
+            <p>{p.hp}</p></div>
           </div>
         ))}
         {Object.keys(combatants).length === 0 && (

@@ -437,7 +437,7 @@ async function handle(req: NextRequest) {
         }),
       );
     if (path[0] === "battles" && path[1]) {
-      const battle = await db.battle.findUnique({ where: { id: path[1] } });
+      const battle = await db.battle.findUnique({ where: { id: path[1] }, include: {gym: {select: {type: true}}} });
       ensure(
         battle && [battle.trainerId, battle.leaderId].includes(user.id),
         "Battle not found.",
@@ -476,12 +476,14 @@ async function handle(req: NextRequest) {
           .sign(new TextEncoder().encode(secret));
         return json({
           token,
+          gymType: battle.gym.type,
           url: process.env.BATTLE_SERVICE_URL || "ws://localhost:3001",
           slot,
         });
       }
       return json({
         id: battle.id,
+        gymType: battle.gym.type,
         status: battle.status,
         winnerId: battle.winnerId,
         createdAt: battle.createdAt,

@@ -1036,7 +1036,7 @@ textarea {
 .battle-field {
   min-height: 350px;
   border: 1px solid var(--line);
-  background: linear-gradient(160deg, #dfe7d4, #f4f0df);
+  background: #dae2cf center / cover no-repeat;
   border-radius: 12px;
   display: flex;
   justify-content: space-around;
@@ -1044,7 +1044,20 @@ textarea {
   margin-bottom: 25px;
   padding: 25px;
 }
-.fighter {
+.battle-field .battle-sprite {
+  width: clamp(80px, 14vw, 165px);
+  height: auto;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 5px 3px #17251d65);
+}
+.battle-vitals, .battle-field > p {
+  background: #fffdf3ed;
+  color: #24372c;
+  padding: 6px 12px;
+  border-radius: 10px;
+}
+.battle-vitals h2, .battle-vitals p { margin: 3px 0; color: inherit; }
+.fighter { min-width: 0; max-width: 46%;
   text-align: center;
 }
 .fighter.p1 {
@@ -1057,6 +1070,7 @@ textarea {
   font-size: 22px;
 }
 .fighter progress {
+  max-width: 100%;
   accent-color: #8a9d76;
 }
 .fighter .creature {
@@ -1132,8 +1146,7 @@ hr {
   color-scheme: dark;
 }
 [data-theme="dark"] .hero,
-[data-theme="dark"] .mini-map,
-[data-theme="dark"] .battle-field {
+[data-theme="dark"] .mini-map {
   background: #344531;
   color: #edf0e4;
 }
