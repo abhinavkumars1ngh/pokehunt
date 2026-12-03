@@ -225,6 +225,7 @@ async function handle(req: NextRequest) {
     if (route === "gyms")
       return json(
         await db.gym.findMany({
+          where: {deletedAt:null},
           select: {
             id: true,
             name: true,
@@ -544,7 +545,7 @@ async function handle(req: NextRequest) {
             },
             orderBy: { createdAt: "desc" },
           }),
-          gyms: await db.gym.findMany(),
+          gyms: await db.gym.findMany({where:{deletedAt:null}}),
           battles: await db.battle.findMany({
             select: {
               id: true,
@@ -703,6 +704,16 @@ async function handle(req: NextRequest) {
         });
         return json({ ok: true });
       }
+      if (path[1] === "gyms" && path.length === 3 && method === "DELETE") {
+        return json(await transaction(async tx => {
+          const gymId = path[2];
+          ensure(!await tx.battle.count({where:{gymId,status:{in:["QUEUED","ACTIVE"]}}}), "Finish the current battle before deleting this gym.");
+          await tx.gym.update({where:{id:gymId,deletedAt:null},data:{deletedAt:new Date(),available:false,leaderId:null}});
+          await tx.challenge.updateMany({where:{gymId,status:"PENDING"},data:{status:"DECLINED"}});
+          await audit(tx,"gym.delete",gymId);
+          return {ok:true};
+        }));
+      }
       if (path[1] === "gyms" && ["POST", "PATCH"].includes(method)) {
         const input = z
           .object({
@@ -719,18 +730,23 @@ async function handle(req: NextRequest) {
             where: { id: input.leaderId },
           });
           ensure(
-            leader?.role === "GYM_LEADER" && !leader.disabled,
+            leader && ["GYM_LEADER","ADMIN"].includes(leader.role) && !leader.disabled,
             "Assign an active Gym Leader.",
           );
         }
-        const sets = input.roster.slice(0, 6).map(casualSet);
+        ensure(new Set(input.roster).size === input.roster.length, "Choose distinct Pokémon.");
+        const allSets = input.roster.map(casualSet);
+        for (const set of allSets) validateSets([set]);
+        const sets = allSets.slice(0, 6);
         validateSets(sets);
         return json(
           await transaction(async (tx) => {
+            const previous = path[2] ? await tx.gym.findUniqueOrThrow({where:{id:path[2],deletedAt:null}}) : null;
+            const rosterChanged = JSON.stringify(previous?.roster) !== JSON.stringify(input.roster);
             const gym = path[2]
               ? await tx.gym.update({
                   where: { id: path[2] },
-                  data: { ...input, team: asJson(sets), available: false },
+                  data: { ...input, ...(rosterChanged ? {team: asJson(sets)} : {}), ...(previous?.leaderId !== input.leaderId ? {available:false} : {}) },
                 })
               : await tx.gym.create({ data: { ...input, team: asJson(sets) } });
             await audit(tx, path[2] ? "gym.update" : "gym.create", gym.id);

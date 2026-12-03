@@ -33,6 +33,7 @@ type Overview = {
     name: string;
     type: string;
     leaderId: string | null;
+    description: string; badgeName: string;
     roster: string[];
   }[];
   battles: {
@@ -60,6 +61,15 @@ export function Admin() {
   const [gymType, setGymType] = useState("Electric");
   const [leader, setLeader] = useState("");
   const [roster, setRoster] = useState("pikachu");
+  const [description,setDescription] = useState("");
+  const [badge,setBadge] = useState("");
+  const [pick,setPick] = useState("");
+  function selectGym(id:string) {
+    const g = data?.gyms.find(g=>g.id===id);
+    setGymEdit(id); setGymName(g?.name || ""); setGymType(g?.type || "Electric");
+    setLeader(g?.leaderId || ""); setRoster(g?.roster.join(",") || "pikachu");
+    setDescription(g?.description || ""); setBadge(g?.badgeName || ""); setPick("");
+  }
   const [busy, setBusy] = useState(false);
   const load = () => api<Overview>("admin/overview").then(setData);
   useEffect(() => {
@@ -478,8 +488,8 @@ export function Admin() {
                   {
                     name: gymName,
                     type: gymType,
-                    description: `The ${gymType} challenge awaits.`,
-                    badgeName: `${gymName} Badge`,
+                    description,
+                    badgeName: badge || `${gymName} Badge`,
                     leaderId: leader || null,
                     roster: roster
                       .split(",")
@@ -494,14 +504,7 @@ export function Admin() {
                 Choose gym
                 <select
                   value={gymEdit}
-                  onChange={(e) => {
-                    setGymEdit(e.target.value);
-                    const g = data.gyms.find((g) => g.id === e.target.value);
-                    setGymName(g?.name || "");
-                    setGymType(g?.type || "Electric");
-                    setLeader(g?.leaderId || "");
-                    setRoster(g?.roster.join(",") || "pikachu");
-                  }}
+                  onChange={(e) => selectGym(e.target.value)}
                 >
                   <option value="">New gym</option>
                   {data.gyms.map((g) => (
@@ -521,12 +524,12 @@ export function Admin() {
               </label>
               <label>
                 Type theme
-                <input
-                  required
-                  value={gymType}
-                  onChange={(e) => setGymType(e.target.value)}
-                />
+                <select value={gymType} onChange={e=>setGymType(e.target.value)}>
+                  {Array.from(new Set([gymType,...("Normal Fire Water Electric Grass Ice Fighting Poison Ground Flying Psychic Bug Rock Ghost Dragon Dark Steel Fairy".split(" "))])).map(t=><option key={t}>{t}</option>)}
+                </select>
               </label>
+              <label>Description<input value={description} maxLength={300} onChange={e=>setDescription(e.target.value)} /></label>
+              <label>Badge name<input value={badge} placeholder={gymName+" Badge"} maxLength={50} onChange={e=>setBadge(e.target.value)} /></label>
               <label>
                 Gym Leader
                 <select
@@ -535,7 +538,7 @@ export function Admin() {
                 >
                   <option value="">Assign later</option>
                   {data.users
-                    .filter((u) => u.role === "GYM_LEADER")
+                    .filter((u) => ["GYM_LEADER","ADMIN"].includes(u.role) && !u.disabled)
                     .map((u) => (
                       <option key={u.id} value={u.id}>
                         {u.name}
@@ -543,20 +546,30 @@ export function Admin() {
                     ))}
                 </select>
               </label>
-              <label>
-                Approved species IDs (comma-separated)
-                <input
-                  required
-                  value={roster}
-                  onChange={(e) => setRoster(e.target.value)}
-                />
-              </label>
+              <fieldset><legend>Leader Pokémon</legend>
+                <p>Choose up to 12. After a roster change, the first six form the starting team.</p>
+                {roster.split(",").filter(Boolean).map(id=><button key={id} type="button" className="secondary" aria-label={"Remove "+id} onClick={()=>setRoster(roster.split(",").filter(s=>s!==id).join(","))}>{data.species.find(s=>s.id===id)?.name || id} ×</button>)}
+                <label>Add Pokémon<input list="gym-species" value={pick} onChange={e=>setPick(e.target.value)} /></label>
+                <datalist id="gym-species">{data.species.map(s=><option key={s.id} value={s.name}/>)}</datalist>
+                <button type="button" className="secondary" disabled={busy || roster.split(",").filter(Boolean).length>=12} onClick={()=>{
+                  const value=pick.trim().toLowerCase();
+                  const species=data.species.find(s=>s.id===value || s.name.toLowerCase()===value);
+                  if(!species || roster.split(",").includes(species.id)) {setMessage("Choose a Pokémon that is not already on this roster.");return;}
+                  setRoster([roster,species.id].filter(Boolean).join(","));setPick("");
+                }}>Add to roster</button>
+              </fieldset>
               <button disabled={busy}>
                 {gymEdit ? "Save gym" : "Create gym"}
               </button>
+              {gymEdit && <button type="button" className="secondary" disabled={busy} onClick={async()=>{
+                const name=data.gyms.find(g=>g.id===gymEdit)?.name;
+                if(window.confirm("Delete "+name+" and close its pending challenges? Earned badges and battle history will be kept.")){
+                  if(await mutate("admin/gyms/"+gymEdit,"DELETE",{})) selectGym("");
+                }
+              }}>Delete gym</button>}
               <h3>Published gyms</h3>
               {data.gyms.map((g) => (
-                <p key={g.id}>{g.name}</p>
+                <button type="button" className="secondary" key={g.id} onClick={()=>selectGym(g.id)}>Edit {g.name}</button>
               ))}
             </form>
           )}
