@@ -18,6 +18,7 @@ type Overview = {
     disabled: boolean;
   }[];
   encounters: {
+    randomPool: boolean;
     id: string;
     location: string;
     hint: string;
@@ -217,8 +218,8 @@ export function Admin() {
                       onChange={(e) => setExpiry(e.target.value)}
                     />
                   </label>
-                  <button disabled={busy || reason.length < 5}>
-                    Generate encounter code
+                  <button disabled={busy || reason.length < 5 || data.encounters.length >= 6}>
+                    {data.encounters.length >= 6 ? "Six stations already issued" : "Generate random station code"}
                   </button>
                 </form>
                 <section className="panel">
@@ -273,7 +274,7 @@ export function Admin() {
               {data.encounters.map((e) => (
                 <div className="list-row" key={e.id}>
                   <div>
-                    <strong>{e.species.name}</strong>
+                    <strong>{e.randomPool ? "Random Pokémon station" : e.species.name}</strong>
                     <small>
                       {e.location} · {e.claims}/{e.maxClaims ?? "∞"} claims
                     </small>

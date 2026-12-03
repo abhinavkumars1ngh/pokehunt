@@ -38,6 +38,7 @@ export async function api<T = unknown>(
   if (!res.ok) throw new Error(data.error || "Unable to complete request.");
   return data;
 }
+import eventSpecies from "../lib/event-species.json";
 type Species = {
   id: string;
   num: number;
@@ -104,7 +105,7 @@ export function Creature({
   const [archiveFailed, setArchiveFailed] = useState("");
   if (species && !mystery && species.num > 0 && failed !== species.id) {
     const filename = "Spr_5b_" + String(species.num).padStart(3, "0") + ".png";
-    const bundled = ["bulbasaur","charmander","squirtle","pikachu","eevee","gastly","dratini","chikorita","cyndaquil","totodile","mareep","ralts","riolu","gible","lucario","snorlax","lapras","arcanine"].includes(species.id);
+    const bundled = eventSpecies.includes(species.id);
     const archive = !bundled && species.num <= 649 && archiveFailed !== species.id;
     return <div className="creature-art"><img
       alt={species.name}
@@ -885,7 +886,7 @@ function Catch({
   refresh: () => Promise<void>;
 }) {
   const [encounter, setEncounter] = useState<{
-    species: Species;
+    species: Species | null;
     hint: string;
   } | null>(null);
   const [error, setError] = useState("");
@@ -922,12 +923,12 @@ function Catch({
       <span className="eyebrow">
         {result ? "DISCOVERY SAVED" : "A WILD ENCOUNTER"}
       </span>
-      {encounter && <Creature species={encounter.species} mystery={!result} />}
+      {encounter && <Creature species={result?.capture.species ?? encounter.species ?? undefined} mystery={!result} />}
       <h1>
         {result
           ? `${result.capture.species.name}, caught!`
           : encounter
-            ? `You found ${encounter.species.name}!`
+            ? encounter.species ? `You found ${encounter.species.name}!` : "Discover your station Pokémon"
             : "Reading encounter…"}
       </h1>
       <p>
@@ -1159,6 +1160,7 @@ function TeamBuilder() {
   );
 }
 function Gyms() {
+  const [codes,setCodes] = useState<Record<string,string>>({});
   const [gyms, setGyms] = useState<Gym[]>([]);
   const [queue, setQueue] = useState<
     {
@@ -1201,11 +1203,14 @@ function Gyms() {
             <strong>
               {g.badgeName} · {g.reward} points
             </strong>
+            <label>Gym leader’s code
+              <input inputMode="numeric" maxLength={6} value={codes[g.id] || ""} onChange={e=>setCodes({...codes,[g.id]:e.target.value.replace(/[^0-9]/g,"")})} />
+            </label>
             <button
-              disabled={!g.available}
+              disabled={!g.available || codes[g.id]?.length !== 6}
               onClick={async () => {
                 try {
-                  await api(`gyms/${g.id}/challenge`, "POST", {});
+                  await api(`gyms/${g.id}/challenge`, "POST", {code:codes[g.id]});
                   setMessage(
                     "Challenge queued. Your Gym Leader will accept it here.",
                   );
@@ -1402,6 +1407,7 @@ function ProfileSettings({
 }
 function Leader() {
   type Dashboard = {
+    entryCode: string;
     gym: Gym & { roster: string[]; team: { species: string }[] };
     challenges: {
       id: string;
@@ -1449,6 +1455,7 @@ function Leader() {
             >
               {data.gym.available ? "Go offline" : "Open for challenges"}
             </button>
+            <h2>Gym entry code</h2><p>Give trainers this code to challenge your gym. It changes every ten minutes.</p><strong>{data.entryCode}</strong>
             <h2>Approved roster</h2>
             <p>
               Current team: {data.gym.team.map((s) => s.species).join(", ")}

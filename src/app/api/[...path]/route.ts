@@ -6,7 +6,7 @@ import QRCode from "qrcode";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { db, ensure, AppError, transaction, log } from "@/lib/db";
 import { currentUser, requireRole, sameOrigin, rateLimit } from "@/lib/auth";
-import { newToken, hashToken, tokenSchema } from "@/lib/security";
+import { gymEntryCode, newToken, hashToken, tokenSchema } from "@/lib/security";
 import { casualSet, claim, ownedSets, Teams, validateSets } from "@/lib/game";
 import type { PokemonSet } from "pokemon-showdown/dist/sim/teams";
 export const runtime = "nodejs";
@@ -111,6 +111,7 @@ async function handle(req: NextRequest) {
         where: { tokenHash: hashToken(path[1]) },
         select: {
           id: true,
+          randomPool: true,
           hint: true,
           active: true,
           startsAt: true,
@@ -121,7 +122,7 @@ async function handle(req: NextRequest) {
         },
       });
       ensure(encounter, "Invalid or replaced code.", 404);
-      return json(encounter);
+      return json({...encounter,species:encounter.randomPool ? null : encounter.species});
     }
     if (route === "captures/claim" && method === "POST") {
       await rateLimit(`claim:${user.id}`, 20);
@@ -236,7 +237,8 @@ async function handle(req: NextRequest) {
           },
         }),
       );
-    if (path[0] === "gyms" && path[2] === "challenge" && method === "POST")
+    if (path[0] === "gyms" && path[2] === "challenge" && method === "POST") {
+      await rateLimit(`gym-code:${user.id}`, 8);
       return json(
         await transaction(async (tx) => {
           ensure(user.registered, "Register for the event first.", 403);
@@ -254,6 +256,7 @@ async function handle(req: NextRequest) {
             gym.available && gym.leaderId,
             "This Gym Leader is unavailable.",
           );
+          ensure(body.code === gymEntryCode(gym.id, gym.leaderId!), "Ask the gym leader for the current six-digit code.", 403);
           ensure(gym.leaderId !== user.id, "You cannot challenge yourself.");
           const team = await tx.team.findFirst({
             where: { userId: user.id, active: true },
@@ -287,6 +290,7 @@ async function handle(req: NextRequest) {
           });
         }),
       );
+    }
     if (route === "challenges")
       return json(
         await db.challenge.findMany({
@@ -305,6 +309,7 @@ async function handle(req: NextRequest) {
       ensure(gym, "No gym is assigned to your account.", 404);
       if (route === "gym-leader/dashboard")
         return json({
+          entryCode: gymEntryCode(gym.id,user.id),
           gym,
           challenges: await db.challenge.findMany({
             where: { gymId: gym.id },
@@ -526,6 +531,7 @@ async function handle(req: NextRequest) {
           encounters: await db.encounter.findMany({
             select: {
               id: true,
+              randomPool: true,
               location: true,
               hint: true,
               active: true,
@@ -633,6 +639,7 @@ async function handle(req: NextRequest) {
           .parse(body);
         const token = newToken();
         const encounter = await transaction(async (tx) => {
+          ensure(await tx.encounter.count({where:{eventId:"campus"}}) < 6, "Six stations already exist. Rotate an existing code to replace it.");
           const pool = await tx.eventPokemon.findUnique({
             where: {
               eventId_speciesId: {
@@ -645,6 +652,7 @@ async function handle(req: NextRequest) {
           const e = await tx.encounter.create({
             data: {
               ...data,
+              randomPool: true,
               expiresAt: data.expiresAt ? new Date(data.expiresAt) : null,
               createdBy: user.id,
               tokenHash: hashToken(token),

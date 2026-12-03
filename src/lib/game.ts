@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import { Dex, Teams, TeamValidator } from "pokemon-showdown";
 import { db, ensure, transaction, log } from "./db";
 import { hashToken } from "./security";
@@ -87,7 +88,7 @@ export async function claim(userId: string, token: string) {
   return db.$transaction(
     async (tx) => {
       await tx.$queryRaw`SELECT id FROM "Event" WHERE id='campus' FOR SHARE`;
-      await tx.$queryRaw`SELECT id FROM "User" WHERE id=${userId} FOR SHARE`;
+      await tx.$queryRaw`SELECT id FROM "User" WHERE id=${userId} FOR UPDATE`;
       await tx.$queryRaw`SELECT id FROM "Encounter" WHERE "tokenHash"=${hash} FOR UPDATE`;
       const user = await tx.user.findUniqueOrThrow({ where: { id: userId } });
       ensure(
@@ -128,7 +129,13 @@ export async function claim(userId: string, token: string) {
         encounter.maxClaims === null || encounter.claims < encounter.maxClaims,
         "All captures for this encounter have been claimed.",
       );
-      ensure(
+      let speciesId = encounter.speciesId;
+      if (encounter.randomPool) {
+        const owned = await tx.capture.findMany({where:{userId},select:{speciesId:true}});
+        const pool = await tx.eventPokemon.findMany({where:{eventId:event.id,speciesId:{notIn:owned.map(c=>c.speciesId)}},select:{speciesId:true}});
+        ensure(pool.length > 0, "You have collected the whole event pool.");
+        speciesId = pool[randomInt(pool.length)].speciesId;
+      } else ensure(
         await tx.eventPokemon.findUnique({
           where: {
             eventId_speciesId: {
@@ -147,7 +154,7 @@ export async function claim(userId: string, token: string) {
         data: {
           userId,
           encounterId: encounter.id,
-          speciesId: encounter.speciesId,
+          speciesId,
         },
         include: { species: true },
       });

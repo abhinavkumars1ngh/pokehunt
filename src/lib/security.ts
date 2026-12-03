@@ -3,6 +3,14 @@ import { z } from "zod";
 export const tokenSchema = z
   .string()
   .regex(/^[A-Za-z0-9_-]{43}$/, "This is not a valid PokéHunt code.");
+// Codes rotate every ten minutes and are scoped to the assigned leader and gym.
+export function gymEntryCode(gymId: string, leaderId: string, now = Date.now()) {
+  const secret = process.env.QR_TOKEN_PEPPER;
+  if (!secret) throw new Error("Missing gym code secret");
+  const window = Math.floor(now / 600000);
+  const digest = createHmac("sha256", secret).update(JSON.stringify(["gym-entry", gymId, leaderId, window])).digest();
+  return String(digest.readUInt32BE(0) % 1000000).padStart(6, "0");
+}
 export function newToken() {
   return randomBytes(32).toString("base64url");
 }

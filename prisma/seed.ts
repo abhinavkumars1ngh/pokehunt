@@ -1,5 +1,5 @@
 import { Dex } from 'pokemon-showdown';
 import { db } from '../src/lib/db';
-const pool=['bulbasaur','charmander','squirtle','pikachu','eevee','gastly','dratini','chikorita','cyndaquil','totodile','mareep','ralts','riolu','gible','lucario','snorlax','lapras','arcanine'];
+import pool from "../src/lib/event-species.json";
 async function main(){await db.event.upsert({where:{id:'campus'},create:{id:'campus'},update:{}});let n=0;for(const s of Dex.species.all()){if(s.num<1)continue;await db.species.upsert({where:{id:s.id},create:{id:s.id,num:s.num,name:s.name,types:s.types,gen:s.gen,stats:s.baseStats,abilities:Object.values(s.abilities),legendary:s.tags.includes('Restricted Legendary')||s.tags.includes('Sub-Legendary'),mythical:s.tags.includes('Mythical'),evolution:{prevo:s.prevo,evos:s.evos},reference:`https://bulbapedia.bulbagarden.net/wiki/${encodeURIComponent(s.baseSpecies)}_(Pok%C3%A9mon)`},update:{}});n++;}for(const speciesId of pool)await db.eventPokemon.upsert({where:{eventId_speciesId:{eventId:'campus',speciesId}},create:{eventId:'campus',speciesId,rarity:['dratini','gible','lucario'].includes(speciesId)?'RARE':'COMMON'},update:{}});console.log(`Imported ${n} reference forms; ${pool.length} event species. No users or QR secrets seeded.`);}
 main().finally(()=>db.$disconnect());

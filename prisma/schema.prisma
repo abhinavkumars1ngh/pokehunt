@@ -76,6 +76,7 @@ model EventPokemon {
   @@unique([eventId,speciesId])
 }
 model Encounter {
+  randomPool Boolean @default(false)
   id String @id @default(cuid())
   eventId String @default("campus")
   speciesId String

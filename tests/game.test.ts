@@ -311,3 +311,12 @@ describe("authoritative rewards", () => {
     ).toBe("ACTIVE");
   });
 });
+
+it("allocates six distinct station catches under concurrent scans and never rerolls on a repeat", async () => {
+  const stations = await Promise.all(Array.from({length:6},()=>encounter({randomPool:true})));
+  const draws = await Promise.all(stations.map(s=>claim(otherId,s.token)));
+  expect(new Set(draws.map(d=>d.capture.speciesId)).size).toBe(6);
+  const repeat = await claim(otherId,stations[0].token);
+  expect(repeat.capture.id).toBe(draws[0].capture.id);
+  expect(repeat.points).toBe(0);
+});
