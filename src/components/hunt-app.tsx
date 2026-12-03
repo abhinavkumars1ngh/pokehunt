@@ -100,6 +100,22 @@ export function Creature({
   species?: Species;
   mystery?: boolean;
 }) {
+  const [failed, setFailed] = useState("");
+  const [archiveFailed, setArchiveFailed] = useState("");
+  if (species && !mystery && species.num > 0 && failed !== species.id) {
+    const filename = "Spr_5b_" + String(species.num).padStart(3, "0") + ".png";
+    const bundled = ["bulbasaur","charmander","squirtle","pikachu","eevee","gastly","dratini","chikorita","cyndaquil","totodile","mareep","ralts","riolu","gible","lucario","snorlax","lapras","arcanine"].includes(species.id);
+    const archive = species.num <= 649 && archiveFailed !== species.id;
+    return <div className="creature-art"><img
+      alt={species.name}
+      width={192} height={192}
+      style={{ display: "block", width: "100%", height: "auto", imageRendering: "pixelated" }}
+      src={archive ? "https://archives.bulbagarden.net/wiki/Special:Redirect/file/" + filename
+        : bundled ? "/sprites/" + species.id + ".png"
+        : "https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/" + species.num + ".png"}
+      onError={() => archive ? setArchiveFailed(species.id) : setFailed(species.id)}
+    /></div>;
+  }
   return (
     <div
       className={`creature-art ${mystery ? "mystery" : ""}`}
@@ -843,7 +859,7 @@ function PokemonDetail({ id }: { id: string }) {
         </a>
         <p className="fine">
           Reference entry. Viewing this page does not add the Pokémon to your
-          collection. Artwork shown is an original generic encounter emblem.
+          collection. Pokémon game sprites via Bulbagarden Archives and PokéAPI.
         </p>
       </section>
       <section className="panel">
