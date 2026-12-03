@@ -1,0 +1,1608 @@
+"use client";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import { signIn, signOut } from "next-auth/react";
+import {
+  ArrowUpRight,
+  ArrowRight,
+  ScanLine,
+  BookOpen,
+  House,
+  Users,
+  Swords,
+  Trophy,
+  MapPin,
+  Shield,
+  LogOut,
+  Sun,
+  Moon,
+  Plus,
+  Check,
+  Compass,
+} from "lucide-react";
+import { Scanner } from "./scanner";
+import { BattleArena } from "./battle-arena";
+import { Admin } from "./admin";
+export async function api<T = unknown>(
+  path: string,
+  method = "GET",
+  body?: unknown,
+): Promise<T> {
+  const res = await fetch(`/api/${path}`, {
+    method,
+    headers: method === "GET" ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Unable to complete request.");
+  return data;
+}
+type Species = {
+  id: string;
+  num: number;
+  name: string;
+  types: string[];
+  gen: number;
+  stats: Record<string, number>;
+  abilities: string[];
+  reference: string;
+};
+type Capture = { id: string; species: Species; createdAt: string };
+type Event = {
+  phase: string;
+  paused: boolean;
+  huntingOverlap: boolean;
+  announcement: string;
+  name: string;
+};
+type Profile = {
+  user: { id: string; name: string; email: string; role: string };
+  event: Event;
+  captureCount: number;
+  points: number;
+  badges: {
+    id: string;
+    gym: { name: string; badgeName: string; type: string };
+  }[];
+};
+type Pool = { species: Species; rarity: string };
+type Team = {
+  id: string;
+  name: string;
+  active: boolean;
+  members: { captureId: string; capture: Capture; set: { moves: string[] } }[];
+};
+type Gym = {
+  id: string;
+  name: string;
+  type: string;
+  description: string;
+  available: boolean;
+  badgeName: string;
+  reward: number;
+};
+const typeColor: Record<string, string> = {
+  Grass: "#7f9970",
+  Fire: "#d8885f",
+  Water: "#7fa8b8",
+  Electric: "#c8ad4f",
+  Ghost: "#9c8da9",
+  Dragon: "#8b9db4",
+  Normal: "#a8a18e",
+  Fighting: "#b88772",
+  Psychic: "#be8f9a",
+};
+export function Creature({
+  species,
+  mystery = false,
+}: {
+  species?: Species;
+  mystery?: boolean;
+}) {
+  return (
+    <div
+      className={`creature-art ${mystery ? "mystery" : ""}`}
+      style={
+        {
+          "--creature-color":
+            typeColor[species?.types[0] || "Normal"] || "#9ca995",
+        } as React.CSSProperties
+      }
+    >
+      <svg
+        viewBox="0 0 180 150"
+        aria-label={
+          mystery ? "Undiscovered Pokémon" : "Original encounter emblem"
+        }
+        role="img"
+      >
+        <ellipse
+          cx="90"
+          cy="133"
+          rx="48"
+          ry="8"
+          fill="currentColor"
+          opacity=".13"
+        />
+        <path
+          d="M49 60 43 20 73 44Q91 34 108 44L138 20 132 64Q151 86 137 112Q121 137 88 132Q48 134 39 106Q30 81 49 60"
+          fill="currentColor"
+        />
+        <path
+          d="M58 76q11-12 22 0M103 76q11-12 22 0"
+          stroke="#fff"
+          strokeWidth="5"
+          fill="none"
+          strokeLinecap="round"
+        />
+        <path
+          d="m85 91 7 6 7-6"
+          fill="none"
+          stroke="#fff"
+          strokeWidth="4"
+          strokeLinecap="round"
+        />
+        {mystery && (
+          <text x="90" y="95" textAnchor="middle" fill="white" fontSize="44">
+            ?
+          </text>
+        )}
+      </svg>
+    </div>
+  );
+}
+export function HuntApp() {
+  const path = usePathname();
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [event, setEvent] = useState<Event | null>(null);
+  const [configured, setConfigured] = useState(false);
+  const [error, setError] = useState("");
+  const [dark, setDark] = useState(false);
+  const refresh = useCallback(async () => {
+    try {
+      setProfile(await api<Profile>("me"));
+    } catch {
+      setProfile(null);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    if ("serviceWorker" in navigator)
+      void navigator.serviceWorker.register("/sw.js").catch(() => {});
+    void refresh();
+    api<{ event: Event; googleConfigured: boolean }>("public")
+      .then((d) => {
+        setEvent(d.event);
+        setConfigured(d.googleConfigured);
+      })
+      .catch(() =>
+        setError("Cannot reach the event server. Please try again."),
+      );
+    const theme = localStorage.getItem("pokehunt-theme") === "dark";
+    setDark(theme);
+    document.documentElement.dataset.theme = theme ? "dark" : "light";
+  }, [refresh]);
+  function theme() {
+    setDark(!dark);
+    localStorage.setItem("pokehunt-theme", !dark ? "dark" : "light");
+    document.documentElement.dataset.theme = !dark ? "dark" : "light";
+  }
+  const nav = [
+    { href: "/", label: "Home", Icon: House },
+    { href: "/pokedex", label: "Pokédex", Icon: BookOpen },
+    { href: "/scan", label: "Scan", Icon: ScanLine },
+    { href: "/team", label: "Team", Icon: Users },
+    { href: "/gyms", label: "Gyms", Icon: Swords },
+  ];
+  const publicRoute = ["/", "/login", "/rules", "/privacy", "/help"].includes(
+    path,
+  );
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <Link href="/" className="brand">
+          <span className="brand-ball" />
+          poké<span>hunt</span>
+          <i>™</i>
+        </Link>
+        <div className="campus-tag">
+          VIT CAMPUS EDITION <span>01</span>
+        </div>
+        <nav>
+          {nav.map(({ href, label, Icon }) => (
+            <Link
+              key={href}
+              href={href}
+              className={path === href ? "active" : ""}
+            >
+              <Icon size={19} />
+              {label}
+              {href === "/scan" && <span className="nav-new">GO</span>}
+            </Link>
+          ))}
+          <div className="nav-divider" />
+          <Link
+            href="/leaderboard"
+            className={path === "/leaderboard" ? "active" : ""}
+          >
+            <Trophy size={19} />
+            Leaderboard
+          </Link>
+          <Link href="/badges">
+            <Shield size={19} />
+            Badges & progress
+          </Link>
+          <Link href="/history">
+            <Swords size={19} />
+            Battle history
+          </Link>
+          {profile?.user.role === "GYM_LEADER" && (
+            <Link href="/leader">
+              <Shield size={19} />
+              Gym Leader
+            </Link>
+          )}
+          {profile?.user.role === "ADMIN" && (
+            <>
+              <Link href="/admin">
+                <Shield size={19} />
+                Event control
+              </Link>
+              <Link href="/leader">
+                <Shield size={19} />
+                My gym
+              </Link>
+            </>
+          )}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="mini-map">
+            <Compass size={28} />
+            <strong>
+              A little curiosity.
+              <br />A big adventure.
+            </strong>
+            <Link href="/help">
+              Field guide <ArrowUpRight size={14} />
+            </Link>
+          </div>
+          <Link href="/profile" className="trainer-chip">
+            <span>{profile?.user.name.slice(0, 1) || "?"}</span>
+            <div>
+              <strong>{profile?.user.name || "Future trainer"}</strong>
+              <small>
+                {profile?.user.role.replace("_", " ") ||
+                  "Your journey starts here"}
+              </small>
+            </div>
+          </Link>
+        </div>
+      </aside>
+      <div className="main-column">
+        <header className="topbar">
+          <div>
+            <span className="live-dot" />
+            {event?.paused
+              ? "EVENT PAUSED"
+              : event?.phase?.replace("_", " ") || "CAMPUS ADVENTURE"}
+            <span className="topbar-separator">/</span>
+            <span className="muted">VIT University</span>
+          </div>
+          <div className="actions">
+            <details className="mobile-menu">
+              <summary aria-label="Open trainer menu">Menu</summary>
+              <nav>
+                <Link href="/profile">Profile</Link>
+                <Link href="/leaderboard">Leaderboard</Link>
+                <Link href="/badges">Badges</Link>
+                <Link href="/history">Battle history</Link>
+                {profile?.user.role === "GYM_LEADER" && (
+                  <Link href="/leader">Gym Leader</Link>
+                )}
+                {profile?.user.role === "ADMIN" && (
+                  <Link href="/admin">Event control</Link>
+                )}
+                <Link href="/help">Help</Link>
+              </nav>
+            </details>
+            <Link href="/help" className="help-link">
+              How to play <ArrowUpRight size={14} />
+            </Link>
+            <button
+              className="icon-button"
+              aria-label="Toggle color theme"
+              onClick={theme}
+            >
+              {dark ? <Sun size={18} /> : <Moon size={18} />}
+            </button>
+            {profile && (
+              <button
+                className="icon-button"
+                aria-label="Sign out"
+                onClick={() => signOut({ callbackUrl: "/" })}
+              >
+                <LogOut size={18} />
+              </button>
+            )}
+          </div>
+        </header>
+        <main>
+          {error && (
+            <p className="error" role="alert">
+              {error}
+            </p>
+          )}
+          {loading ? (
+            <div className="loading">
+              <span className="brand-ball" />
+              Opening your field journal…
+            </div>
+          ) : !profile && !publicRoute ? (
+            <Login configured={configured} callback={path} />
+          ) : path === "/login" ? (
+            <Login
+              configured={configured}
+              callback={
+                typeof window !== "undefined"
+                  ? new URLSearchParams(window.location.search).get(
+                      "callbackUrl",
+                    ) || "/"
+                  : "/"
+              }
+            />
+          ) : path === "/" ? (
+            <Home profile={profile} event={event} configured={configured} />
+          ) : path === "/scan" ? (
+            <>
+              <Heading
+                eyebrow="FOLLOW YOUR CURIOSITY"
+                title="Find your next Pokémon."
+                text="A hidden code. A new encounter. A story worth walking for."
+              />
+              <Scanner />
+            </>
+          ) : path.startsWith("/catch/") ? (
+            <Catch token={path.split("/")[2]} refresh={refresh} />
+          ) : path === "/pokedex" ? (
+            <Pokedex />
+          ) : path.startsWith("/pokemon/") ? (
+            <PokemonDetail id={path.split("/")[2]} />
+          ) : path === "/team" ? (
+            <TeamBuilder />
+          ) : path === "/gyms" ? (
+            <Gyms />
+          ) : path === "/leaderboard" ? (
+            <Leaderboard />
+          ) : path === "/badges" ? (
+            <Badges profile={profile!} />
+          ) : path === "/history" ? (
+            <History />
+          ) : path === "/profile" ? (
+            <ProfileSettings profile={profile!} refresh={refresh} />
+          ) : path === "/admin" ? (
+            profile?.user.role === "ADMIN" ? (
+              <Admin />
+            ) : (
+              <p role="alert">Administrator access required.</p>
+            )
+          ) : path === "/leader" ? (
+            ["ADMIN", "GYM_LEADER"].includes(profile?.user.role || "") ? (
+              <Leader />
+            ) : (
+              <p role="alert">Gym Leader access required.</p>
+            )
+          ) : path.startsWith("/battle/") ? (
+            <BattleArena id={path.split("/")[2]} />
+          ) : ["/rules", "/privacy", "/help"].includes(path) ? (
+            <Guide page={path} />
+          ) : (
+            <Heading
+              title="Trail not found"
+              text="Head back home to continue your adventure."
+            />
+          )}
+        </main>
+        <footer>
+          <span>POKÉHUNT · MADE FOR THE ADVENTURE</span>
+          <div>
+            <Link href="/rules">Event rules</Link>
+            <Link href="/privacy">Privacy</Link>
+            <Link href="/help">Help</Link>
+          </div>
+          <p>
+            An unofficial fan event. Not affiliated with Nintendo, Game Freak,
+            Creatures Inc. or The Pokémon Company.
+          </p>
+        </footer>
+      </div>
+      <nav className="bottom-nav">
+        {nav.map(({ href, label, Icon }) => (
+          <Link
+            key={href}
+            href={href}
+            className={`${path === href ? "active" : ""} ${href === "/scan" ? "scan-tab" : ""}`}
+          >
+            <Icon size={21} />
+            <small>{label}</small>
+          </Link>
+        ))}
+      </nav>
+    </div>
+  );
+}
+function Heading({
+  eyebrow,
+  title,
+  text,
+}: {
+  eyebrow?: string;
+  title: string;
+  text?: string;
+}) {
+  return (
+    <div className="page-heading">
+      {eyebrow && <span className="eyebrow">{eyebrow}</span>}
+      <h1>{title}</h1>
+      {text && <p>{text}</p>}
+    </div>
+  );
+}
+function Login({
+  configured,
+  callback,
+}: {
+  configured: boolean;
+  callback: string;
+}) {
+  const safe =
+    callback.startsWith("/") && !callback.startsWith("//") ? callback : "/";
+  return (
+    <section className="login-panel panel">
+      <span className="brand-ball large" />
+      <span className="eyebrow">YOUR TRAINER JOURNEY</span>
+      <h1>
+        Adventure starts
+        <br />
+        with you.
+      </h1>
+      <p>
+        Sign in with your verified <strong>@vitstudent.ac.in</strong> Google
+        account. Your encounters, team and badges follow you across devices.
+      </p>
+      <button
+        disabled={!configured}
+        onClick={() => signIn("google", { callbackUrl: safe })}
+      >
+        Continue with Google <ArrowRight size={18} />
+      </button>
+      {!configured && (
+        <p className="notice">
+          Google sign-in is awaiting the event organiser’s OAuth configuration.
+          No account is created until verified sign-in is available.
+        </p>
+      )}
+      <p className="fine">
+        Opened a QR first? Your encounter link is preserved while you sign in.
+      </p>
+      <Link href="/privacy">Privacy & data use</Link>
+    </section>
+  );
+}
+function Home({
+  profile,
+  event,
+  configured,
+}: {
+  profile: Profile | null;
+  event: Event | null;
+  configured: boolean;
+}) {
+  return (
+    <>
+      <div className="section-head greeting">
+        <div>
+          <span className="eyebrow">A NEW DAY. A NEW DISCOVERY.</span>
+          <h1>
+            {profile
+              ? `Hey, ${profile.user.name.split(" ")[0]}.`
+              : "Hello, future trainer."}{" "}
+            <span className="wave">✳</span>
+          </h1>
+          <p>Your next great find might be just around the corner.</p>
+        </div>
+        <span className="edition-stamp">
+          THE CAMPUS
+          <br />
+          <b>FIELD JOURNAL</b>
+          <br />
+          VOL. 001
+        </span>
+      </div>
+      <section className="hero">
+        <div className="hero-copy">
+          <span className="hero-kicker">
+            <span className="live-dot" /> EXPLORE. DISCOVER. CATCH.
+          </span>
+          <h2>
+            A whole world.
+            <br />
+            Right on <em>campus.</em>
+          </h2>
+          <p>
+            Take the scenic route. Follow a hint. Find hidden Pokémon and turn
+            familiar places into a new adventure.
+          </p>
+          {profile ? (
+            <Link className="button" href="/scan">
+              <ScanLine size={19} />
+              Let’s go hunting <ArrowUpRight size={19} />
+            </Link>
+          ) : (
+            <button
+              disabled={!configured}
+              onClick={() => signIn("google", { callbackUrl: "/" })}
+            >
+              Begin your adventure <ArrowUpRight size={18} />
+            </button>
+          )}
+          <div className="hero-note">
+            <MapPin size={14} /> Your campus is the playground.
+          </div>
+        </div>
+        <div className="hero-art" aria-hidden="true">
+          <div className="orbit one" />
+          <div className="orbit two" />
+          <span className="art-spark a">✦</span>
+          <span className="art-spark b">✧</span>
+          <span className="art-coordinate">12°58′ N · EXPLORE MORE</span>
+          <div className="big-ball">
+            <div className="ball-line" />
+            <div className="ball-button" />
+          </div>
+          <div className="floating-label">
+            <span className="live-dot" />
+            WILD POSSIBILITIES AHEAD
+          </div>
+          <div className="art-grass">⌁ ⌁ ⌁</div>
+        </div>
+      </section>
+      {!profile && !configured && (
+        <div className="notice">
+          The campus event is being set up. University sign-in will open once
+          the organiser connects Google OAuth.
+        </div>
+      )}
+      <section className="stats-strip">
+        <Stat
+          number={String(profile?.captureCount ?? 0).padStart(2, "0")}
+          label="Pokémon caught"
+          icon={<BookOpen />}
+        />
+        <Stat
+          number={String(profile?.badges.length ?? 0).padStart(2, "0")}
+          label="Gym badges"
+          icon={<Shield />}
+        />
+        <Stat
+          number={String(profile?.points ?? 0)}
+          label="Adventure points"
+          icon={<Trophy />}
+        />
+        <div className="stat event-stat">
+          <span className="eyebrow">EVENT STATUS</span>
+          <strong>
+            {event?.paused
+              ? "Paused"
+              : event?.phase?.toLowerCase() || "Setting up"}
+          </strong>
+          <span className="fine">
+            {event?.announcement || "Get ready for your next adventure."}
+          </span>
+        </div>
+      </section>
+      <div className="section-head">
+        <div>
+          <span className="eyebrow">MAKE IT YOUR ADVENTURE</span>
+          <h2>Where to next?</h2>
+        </div>
+        <Link className="text-link" href="/help">
+          The field guide <ArrowRight size={16} />
+        </Link>
+      </div>
+      <div className="journey-grid">
+        <Link href="/pokedex" className="journey-card green">
+          <span className="card-index">01 / DISCOVER</span>
+          <BookOpen size={38} />
+          <h3>A collection of stories.</h3>
+          <p>
+            Every Pokémon has a place in your field journal. Fill in the blanks.
+          </p>
+          <span className="text-link">
+            Open your Pokédex <ArrowUpRight size={17} />
+          </span>
+        </Link>
+        <Link href="/team" className="journey-card peach">
+          <span className="card-index">02 / PREPARE</span>
+          <Users size={38} />
+          <h3>Find your dream six.</h3>
+          <p>
+            Bring your discoveries together. Build a team that feels like you.
+          </p>
+          <span className="text-link">
+            Build your team <ArrowUpRight size={17} />
+          </span>
+        </Link>
+        <Link href="/gyms" className="journey-card lilac">
+          <span className="card-index">03 / CHALLENGE</span>
+          <Swords size={38} />
+          <h3>A badge worth earning.</h3>
+          <p>Meet the campus Gym Leaders. Put your team to the test.</p>
+          <span className="text-link">
+            Explore the gyms <ArrowUpRight size={17} />
+          </span>
+        </Link>
+      </div>
+      <div className="field-note">
+        <Compass size={24} />
+        <div>
+          <strong>A note from the field</strong>
+          <p>
+            Look up from your screen. Stay on marked paths, respect classes, and
+            never enter restricted areas to find a code.
+          </p>
+        </div>
+        <span>HAPPY HUNTING ↗</span>
+      </div>
+    </>
+  );
+}
+function Stat({
+  number,
+  label,
+  icon,
+}: {
+  number: string;
+  label: string;
+  icon: React.ReactNode;
+}) {
+  return (
+    <div className="stat">
+      <div className="stat-icon">{icon}</div>
+      <strong>{number}</strong>
+      <span>{label}</span>
+    </div>
+  );
+}
+function Pokedex() {
+  const [pool, setPool] = useState<Pool[]>([]);
+  const [captures, setCaptures] = useState<Capture[]>([]);
+  const [query, setQuery] = useState("");
+  const [type, setType] = useState("");
+  const [gen, setGen] = useState("");
+  const [rarity, setRarity] = useState("");
+  const [sort, setSort] = useState("number");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    Promise.all([api<Pool[]>("pokedex"), api<Capture[]>("collection")])
+      .then(([p, c]) => {
+        setPool(p);
+        setCaptures(c);
+      })
+      .catch((e) => setError(e.message));
+  }, []);
+  const owned = new Set(captures.map((c) => c.species.id));
+  const rows = pool
+    .filter(
+      (p) =>
+        (!query ||
+          p.species.name.toLowerCase().includes(query.toLowerCase())) &&
+        (!type || p.species.types.includes(type)) &&
+        (!gen || p.species.gen === Number(gen)) &&
+        (!rarity || p.rarity === rarity),
+    )
+    .sort((a, b) =>
+      sort === "stats"
+        ? Object.values(b.species.stats).reduce((s, n) => s + n, 0) -
+          Object.values(a.species.stats).reduce((s, n) => s + n, 0)
+        : sort === "recent"
+          ? (captures.findIndex((c) => c.species.id === a.species.id) + 1 ||
+              9999) -
+            (captures.findIndex((c) => c.species.id === b.species.id) + 1 ||
+              9999)
+          : a.species.num - b.species.num,
+    );
+  return (
+    <>
+      <Heading
+        eyebrow="YOUR FIELD JOURNAL"
+        title="Little discoveries. Big memories."
+        text={`${owned.size} of ${pool.length} event Pokémon discovered.`}
+      />
+      <div className="filters">
+        <input
+          aria-label="Search Pokémon"
+          placeholder="Search your field journal…"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <select
+          aria-label="Filter by type"
+          value={type}
+          onChange={(e) => setType(e.target.value)}
+        >
+          <option value="">All types</option>
+          {Array.from(new Set(pool.flatMap((p) => p.species.types)))
+            .sort()
+            .map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+        </select>
+        <select
+          aria-label="Filter by generation"
+          value={gen}
+          onChange={(e) => setGen(e.target.value)}
+        >
+          <option value="">All generations</option>
+          {[...new Set(pool.map((p) => p.species.gen))].sort().map((g) => (
+            <option key={g} value={g}>
+              Gen {g}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Filter by rarity"
+          value={rarity}
+          onChange={(e) => setRarity(e.target.value)}
+        >
+          <option value="">All rarities</option>
+          <option>COMMON</option>
+          <option>RARE</option>
+        </select>
+        <select
+          aria-label="Sort Pokémon"
+          value={sort}
+          onChange={(e) => setSort(e.target.value)}
+        >
+          <option value="number">Pokédex number</option>
+          <option value="recent">Recently caught</option>
+          <option value="stats">Base stats</option>
+        </select>
+      </div>
+      {error && <p role="alert">{error}</p>}
+      <div className="pokemon-grid">
+        {rows.map((p) => (
+          <Link
+            href={`/pokemon/${p.species.id}`}
+            className="pokemon-card"
+            key={p.species.id}
+          >
+            <div className="card-top">
+              <span>#{String(p.species.num).padStart(3, "0")}</span>
+              {owned.has(p.species.id) ? (
+                <span className="caught">
+                  <Check size={12} /> CAUGHT
+                </span>
+              ) : (
+                <span>UNDISCOVERED</span>
+              )}
+            </div>
+            <Creature species={p.species} mystery={!owned.has(p.species.id)} />
+            <h3>{owned.has(p.species.id) ? p.species.name : "???"}</h3>
+            <div className="actions">
+              {owned.has(p.species.id) ? (
+                p.species.types.map((t) => (
+                  <span className="type" key={t}>
+                    {t}
+                  </span>
+                ))
+              ) : (
+                <span className="fine">Keep exploring to discover</span>
+              )}
+            </div>
+          </Link>
+        ))}
+      </div>
+      {!rows.length && (
+        <Empty
+          title="No entries found"
+          text="Try a different search or filter."
+        />
+      )}
+    </>
+  );
+}
+function PokemonDetail({ id }: { id: string }) {
+  const [s, setS] = useState<Species | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api<Species>(`pokemon/${id}`)
+      .then(setS)
+      .catch((e) => setError(e.message));
+  }, [id]);
+  return s ? (
+    <div className="detail-layout">
+      <section className="panel">
+        <Creature species={s} />
+        <span className="eyebrow">NATIONAL POKÉDEX #{s.num}</span>
+        <h1>{s.name}</h1>
+        <div className="actions">
+          {s.types.map((t) => (
+            <span className="type" key={t}>
+              {t}
+            </span>
+          ))}
+        </div>
+        <p>
+          Generation {s.gen} · {s.abilities.join(" / ")}
+        </p>
+        <a href={s.reference} target="_blank" rel="noreferrer">
+          Read the Bulbapedia entry ↗
+        </a>
+        <p className="fine">
+          Reference entry. Viewing this page does not add the Pokémon to your
+          collection. Artwork shown is an original generic encounter emblem.
+        </p>
+      </section>
+      <section className="panel">
+        <h2>Base stats</h2>
+        {Object.entries(s.stats).map(([k, n]) => (
+          <div className="stat-row" key={k}>
+            <span>{k.toUpperCase()}</span>
+            <progress max={255} value={n} />
+            <strong>{n}</strong>
+          </div>
+        ))}
+      </section>
+    </div>
+  ) : (
+    <p role="status">{error || "Loading Pokémon…"}</p>
+  );
+}
+function Catch({
+  token,
+  refresh,
+}: {
+  token: string;
+  refresh: () => Promise<void>;
+}) {
+  const [encounter, setEncounter] = useState<{
+    species: Species;
+    hint: string;
+  } | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<{
+    capture: Capture;
+    alreadyCaught: boolean;
+    points: number;
+  } | null>(null);
+  useEffect(() => {
+    api<{ species: Species; hint: string }>(`encounters/${token}`)
+      .then(setEncounter)
+      .catch((e) => setError(e.message));
+  }, [token]);
+  async function capture() {
+    setBusy(true);
+    setError("");
+    try {
+      const r = await api<{
+        capture: Capture;
+        alreadyCaught: boolean;
+        points: number;
+      }>("captures/claim", "POST", { token });
+      setResult(r);
+      await refresh();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className={`capture-panel panel ${result ? "captured" : ""}`}>
+      <span className="eyebrow">
+        {result ? "DISCOVERY SAVED" : "A WILD ENCOUNTER"}
+      </span>
+      {encounter && <Creature species={encounter.species} mystery={!result} />}
+      <h1>
+        {result
+          ? `${result.capture.species.name}, caught!`
+          : encounter
+            ? `You found ${encounter.species.name}!`
+            : "Reading encounter…"}
+      </h1>
+      <p>
+        {result
+          ? result.alreadyCaught
+            ? "This encounter is already in your collection. No duplicate was added."
+            : `A new story for your field journal. +${result.points} adventure points.`
+          : encounter?.hint ||
+            "Tap Catch to claim this encounter and save it to your collection."}
+      </p>
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      {!result && encounter && (
+        <button onClick={capture} disabled={busy}>
+          {busy ? "Confirming capture…" : "Catch Pokémon"}{" "}
+          <span className="brand-ball" />
+        </button>
+      )}
+      {result && (
+        <div className="actions">
+          <Link className="button" href="/pokedex">
+            View collection
+          </Link>
+          <Link className="button secondary" href="/team">
+            Add to a team
+          </Link>
+          <Link className="text-link" href="/scan">
+            Keep exploring →
+          </Link>
+        </div>
+      )}
+    </section>
+  );
+}
+function TeamBuilder() {
+  const [captures, setCaptures] = useState<Capture[]>([]);
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [name, setName] = useState("Campus explorers");
+  const [editing, setEditing] = useState<string | null>(null);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const load = () =>
+    Promise.all([api<Capture[]>("collection"), api<Team[]>("teams")]).then(
+      ([c, t]) => {
+        setCaptures(c);
+        setTeams(t);
+      },
+    );
+  useEffect(() => {
+    void load().catch((e) => setMessage(e.message));
+  }, []);
+  async function save() {
+    setBusy(true);
+    try {
+      await api(
+        editing ? `teams/${editing}` : "teams",
+        editing ? "PATCH" : "POST",
+        { name, captureIds: selected },
+      );
+      setMessage("Team saved and validated by Pokémon Showdown.");
+      setSelected([]);
+      setEditing(null);
+      await load();
+    } catch (e) {
+      setMessage((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <Heading
+        eyebrow="BETTER TOGETHER"
+        title="Meet your dream team."
+        text="Casual mode · Level 50 · Legal moves picked for you. Choose up to six captured Pokémon."
+      />
+      <section className="panel">
+        <label>
+          Team name
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            maxLength={32}
+          />
+        </label>
+        <div className="team-slots">
+          {Array.from({ length: 6 }, (_, i) => {
+            const c = captures.find((c) => c.id === selected[i]);
+            return (
+              <div key={i} className={`team-slot ${c ? "filled" : ""}`}>
+                {c ? (
+                  <>
+                    <strong>{c.species.name}</strong>
+                    <span className="fine">{c.species.types.join(" / ")}</span>
+                    <button
+                      className="quiet"
+                      onClick={() =>
+                        setSelected(selected.filter((x) => x !== c.id))
+                      }
+                    >
+                      Remove
+                    </button>
+                    {i > 0 && (
+                      <button
+                        className="quiet"
+                        onClick={() => {
+                          const next = [...selected];
+                          [next[i - 1], next[i]] = [next[i], next[i - 1]];
+                          setSelected(next);
+                        }}
+                      >
+                        Move left
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <Plus size={24} />
+                    <small>SLOT {i + 1}</small>
+                  </>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <div className="actions">
+          <button onClick={save} disabled={!selected.length || busy}>
+            {busy ? "Validating…" : editing ? "Save changes" : "Save team"}
+          </button>
+          {editing && (
+            <button
+              className="secondary"
+              onClick={() => {
+                setEditing(null);
+                setSelected([]);
+              }}
+            >
+              Cancel editing
+            </button>
+          )}
+        </div>
+        <p role="status">{message}</p>
+      </section>
+      <h2>Your captures</h2>
+      {!captures.length ? (
+        <Empty
+          title="Your team starts with a discovery."
+          text="Find a campus QR code and catch your first Pokémon."
+        />
+      ) : (
+        <div className="select-captures">
+          {captures.map((c) => (
+            <button
+              className="secondary"
+              key={c.id}
+              disabled={selected.includes(c.id) || selected.length === 6}
+              onClick={() => setSelected([...selected, c.id])}
+            >
+              {c.species.name} <Plus size={14} />
+            </button>
+          ))}
+        </div>
+      )}
+      <h2>Saved teams</h2>
+      <div className="journey-grid">
+        {teams.map((t) => (
+          <section className="panel" key={t.id}>
+            <span className="eyebrow">
+              {t.active ? "ACTIVE TEAM" : "SAVED TEAM"}
+            </span>
+            <h3>{t.name}</h3>
+            <p>{t.members.map((m) => m.capture.species.name).join(" · ")}</p>
+            <div className="actions">
+              <button
+                className="secondary"
+                onClick={() => {
+                  setEditing(t.id);
+                  setName(t.name);
+                  setSelected(t.members.map((m) => m.captureId));
+                }}
+              >
+                Edit
+              </button>
+              {!t.active && (
+                <button
+                  onClick={async () => {
+                    try {
+                      await api(`teams/${t.id}/activate`, "POST", {});
+                      await load();
+                    } catch (e) {
+                      setMessage((e as Error).message);
+                    }
+                  }}
+                >
+                  Make active
+                </button>
+              )}
+              <a
+                className="text-link"
+                href={`/api/teams/${t.id}/export`}
+                download
+              >
+                Export
+              </a>
+              <button
+                className="quiet"
+                onClick={async () => {
+                  if (confirm(`Delete ${t.name}?`)) {
+                    try {
+                      await api(`teams/${t.id}`, "DELETE", {});
+                      await load();
+                    } catch (e) {
+                      setMessage((e as Error).message);
+                    }
+                  }
+                }}
+              >
+                Delete
+              </button>
+            </div>
+          </section>
+        ))}
+      </div>
+    </>
+  );
+}
+function Gyms() {
+  const [gyms, setGyms] = useState<Gym[]>([]);
+  const [queue, setQueue] = useState<
+    {
+      id: string;
+      status: string;
+      gym: { name: string };
+      battle?: { id: string };
+    }[]
+  >([]);
+  const [message, setMessage] = useState("");
+  const load = () =>
+    Promise.all([api<Gym[]>("gyms"), api<typeof queue>("challenges")]).then(
+      ([g, q]) => {
+        setGyms(g);
+        setQueue(q);
+      },
+    );
+  useEffect(() => {
+    void load().catch((e) => setMessage(e.message));
+    const t = setInterval(() => void load().catch(() => {}), 5000);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <>
+      <Heading
+        eyebrow="A CHALLENGE AWAITS"
+        title="Make your mark."
+        text="Build an active team, challenge a Gym Leader, and earn your badge in a live battle."
+      />
+      <p role="status">{message}</p>
+      <div className="journey-grid">
+        {gyms.map((g) => (
+          <section className="panel gym-card" key={g.id}>
+            <span className="pill">
+              {g.available ? "Available" : "Offline"} · {g.type}
+            </span>
+            <Shield size={48} />
+            <h2>{g.name}</h2>
+            <p>{g.description}</p>
+            <strong>
+              {g.badgeName} · {g.reward} points
+            </strong>
+            <button
+              disabled={!g.available}
+              onClick={async () => {
+                try {
+                  await api(`gyms/${g.id}/challenge`, "POST", {});
+                  setMessage(
+                    "Challenge queued. Your Gym Leader will accept it here.",
+                  );
+                  await load();
+                } catch (e) {
+                  setMessage((e as Error).message);
+                }
+              }}
+            >
+              Challenge gym <Swords size={16} />
+            </button>
+          </section>
+        ))}
+      </div>
+      {!gyms.length && (
+        <Empty
+          title="The gyms are getting ready."
+          text="The organiser will publish gyms and assign their leaders here."
+        />
+      )}
+      <h2>Your challenge queue</h2>
+      {queue.map((q) => (
+        <div className="list-row" key={q.id}>
+          <strong>{q.gym.name}</strong>
+          <span>{q.status}</span>
+          {q.battle && (
+            <Link className="button secondary" href={`/battle/${q.battle.id}`}>
+              Enter battle
+            </Link>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+function Leaderboard() {
+  const [rows, setRows] = useState<
+    { id: string; name: string; points: number }[]
+  >([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api<typeof rows>("leaderboard")
+      .then(setRows)
+      .catch((e) => setError(e.message));
+  }, []);
+  return (
+    <>
+      <Heading
+        eyebrow="THE CAMPUS EXPLORERS"
+        title="A little friendly competition."
+        text="Rankings count only confirmed captures and verified gym victories."
+      />
+      {error && <p role="alert">{error}</p>}
+      <div className="panel">
+        {rows.map((r, i) => (
+          <div className="list-row" key={r.id}>
+            <span className="rank">{String(i + 1).padStart(2, "0")}</span>
+            <strong>{r.name}</strong>
+            <span>{r.points} pts</span>
+          </div>
+        ))}
+        {!rows.length && (
+          <Empty
+            title="The first chapter is still unwritten."
+            text="Be the first trainer to make a discovery."
+          />
+        )}
+      </div>
+    </>
+  );
+}
+function Badges({ profile }: { profile: Profile }) {
+  return (
+    <>
+      <Heading
+        eyebrow="PROOF OF YOUR ADVENTURE"
+        title="Every badge tells a story."
+        text={`${profile.badges.length} gyms conquered · ${profile.captureCount} encounters caught`}
+      />
+      <div className="journey-grid">
+        {profile.badges.map((b) => (
+          <section className="panel" key={b.id}>
+            <Shield size={50} />
+            <h2>{b.gym.badgeName}</h2>
+            <p>
+              {b.gym.name} · {b.gym.type}
+            </p>
+          </section>
+        ))}
+      </div>
+      {!profile.badges.length && (
+        <Empty
+          title="Your badge case is ready."
+          text="Defeat a Gym Leader to earn your first badge."
+        />
+      )}
+      <section className="panel">
+        <h2>Field milestones</h2>
+        {[
+          [1, "First discovery"],
+          [10, "Campus explorer"],
+          [25, "Seasoned collector"],
+        ].map(([n, label]) => (
+          <div className="list-row" key={String(n)}>
+            <strong>{label}</strong>
+            <span>
+              {profile.captureCount >= Number(n)
+                ? "Achieved"
+                : `${profile.captureCount} / ${n} captures`}
+            </span>
+          </div>
+        ))}
+      </section>
+    </>
+  );
+}
+function History() {
+  const [rows, setRows] = useState<
+    { id: string; status: string; createdAt: string; gym: { name: string } }[]
+  >([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    api<typeof rows>("battles")
+      .then(setRows)
+      .catch((e) => setError(e.message));
+  }, []);
+  return (
+    <>
+      <Heading title="Your battle journal." />
+      {error && <p role="alert">{error}</p>}
+      {rows.map((r) => (
+        <div className="list-row" key={r.id}>
+          <strong>{r.gym.name}</strong>
+          <span>
+            {new Date(r.createdAt).toLocaleString("en-IN", {
+              timeZone: "Asia/Kolkata",
+            })}{" "}
+            IST · {r.status}
+          </span>
+          {["QUEUED", "ACTIVE"].includes(r.status) && (
+            <Link href={`/battle/${r.id}`}>Rejoin →</Link>
+          )}
+        </div>
+      ))}
+      {!rows.length && (
+        <Empty
+          title="Your first match is waiting."
+          text="Visit the gyms to challenge a leader."
+        />
+      )}
+    </>
+  );
+}
+function ProfileSettings({
+  profile,
+  refresh,
+}: {
+  profile: Profile;
+  refresh: () => Promise<void>;
+}) {
+  const [name, setName] = useState(profile.user.name);
+  const [message, setMessage] = useState("");
+  return (
+    <>
+      <Heading title="Your trainer identity." />
+      <form
+        className="panel"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          try {
+            await api("me", "PATCH", { name });
+            await refresh();
+            setMessage("Trainer name saved.");
+          } catch (e) {
+            setMessage((e as Error).message);
+          }
+        }}
+      >
+        <label>
+          Trainer name
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            minLength={2}
+            maxLength={32}
+          />
+        </label>
+        <p>{profile.user.email}</p>
+        <button>Save profile</button>
+        <p role="status">{message}</p>
+      </form>
+    </>
+  );
+}
+function Leader() {
+  type Dashboard = {
+    gym: Gym & { roster: string[]; team: { species: string }[] };
+    challenges: {
+      id: string;
+      trainerId: string;
+      status: string;
+      battle?: { id: string };
+    }[];
+  };
+  const [data, setData] = useState<Dashboard | null>(null);
+  const [message, setMessage] = useState("");
+  const [roster, setRoster] = useState<string[]>([]);
+  const load = () => api<Dashboard>("gym-leader/dashboard").then(setData);
+  useEffect(() => {
+    void load().catch((e) => setMessage(e.message));
+    const t = setInterval(() => void load().catch(() => {}), 4000);
+    return () => clearInterval(t);
+  }, []);
+  async function action(path: string, body: unknown, method = "POST") {
+    try {
+      await api(path, method, body);
+      await load();
+      setMessage("Saved.");
+    } catch (e) {
+      setMessage((e as Error).message);
+    }
+  }
+  return (
+    <>
+      <Heading
+        eyebrow="GYM LEADER FIELD DESK"
+        title={data?.gym.name || "Your gym dashboard"}
+      />
+      <p role="status">{message}</p>
+      {data && (
+        <>
+          <section className="panel">
+            <button
+              onClick={() =>
+                action(
+                  "gym-leader/availability",
+                  { available: !data.gym.available },
+                  "PATCH",
+                )
+              }
+            >
+              {data.gym.available ? "Go offline" : "Open for challenges"}
+            </button>
+            <h2>Approved roster</h2>
+            <p>
+              Current team: {data.gym.team.map((s) => s.species).join(", ")}
+            </p>
+            <div className="actions">
+              {data.gym.roster.map((s) => (
+                <label className="inline" key={s}>
+                  <input
+                    type="checkbox"
+                    checked={roster.includes(s)}
+                    onChange={(e) =>
+                      setRoster(
+                        e.target.checked
+                          ? [...roster, s]
+                          : roster.filter((x) => x !== s),
+                      )
+                    }
+                  />
+                  {s}
+                </label>
+              ))}
+            </div>
+            <button
+              className="secondary"
+              disabled={!roster.length || roster.length > 6}
+              onClick={() =>
+                action("gym-leader/team", { speciesIds: roster }, "PATCH")
+              }
+            >
+              Save gym team
+            </button>
+          </section>
+          <h2>Challenge queue</h2>
+          {data.challenges.map((c) => (
+            <div className="list-row" key={c.id}>
+              <strong>Trainer {c.trainerId.slice(-6)}</strong>
+              <span>{c.status}</span>
+              {c.status === "PENDING" && (
+                <div className="actions">
+                  <button
+                    onClick={() =>
+                      action(`gym-leader/challenges/${c.id}/accept`, {})
+                    }
+                  >
+                    Accept
+                  </button>
+                  <button
+                    className="secondary"
+                    onClick={() =>
+                      action(`gym-leader/challenges/${c.id}/decline`, {})
+                    }
+                  >
+                    Decline
+                  </button>
+                </div>
+              )}
+              {c.battle && (
+                <Link
+                  className="button secondary"
+                  href={`/battle/${c.battle.id}`}
+                >
+                  Enter battle
+                </Link>
+              )}
+            </div>
+          ))}
+        </>
+      )}
+    </>
+  );
+}
+function Empty({ title, text }: { title: string; text: string }) {
+  return (
+    <div className="empty">
+      <Compass size={32} />
+      <h3>{title}</h3>
+      <p>{text}</p>
+    </div>
+  );
+}
+function Guide({ page }: { page: string }) {
+  return (
+    <>
+      <Heading
+        eyebrow="POKÉHUNT FIELD GUIDE"
+        title={
+          page === "/privacy"
+            ? "Your adventure. Your data."
+            : page === "/rules"
+              ? "Play fair. Explore kindly."
+              : "A small guide to a big adventure."
+        }
+      />
+      <div className="panel prose">
+        {page === "/privacy" ? (
+          <>
+            <h2>What we store</h2>
+            <p>
+              Your verified university Google identity, email, trainer name,
+              captures, teams, battle records and scores. Google access is
+              limited to identity, email and profile; we do not request Gmail,
+              Drive or contacts access.
+            </p>
+            <h2>Who can see it</h2>
+            <p>
+              Your trainer name and score appear in event rankings. Your email
+              is private to you and authorised organisers. No location tracking
+              is used. Sensitive encounter locations are administrator-only.
+            </p>
+            <h2>Retention and removal</h2>
+            <p>
+              Ask the event organiser to correct, export or remove your account.
+              Proposed event policy: remove personal records 90 days after the
+              event unless participants agree otherwise. The organiser must
+              publish a contact and approve this policy before launch. Automated
+              deletion is not enabled.
+            </p>
+          </>
+        ) : (
+          <>
+            <h2>01. Find a code</h2>
+            <p>
+              Explore permitted campus spaces and look for official PokéHunt QR
+              cards. Keep paths clear, respect classes and do not enter
+              restricted areas.
+            </p>
+            <h2>02. Scan, then catch</h2>
+            <p>
+              Open Scan for the in-app camera, or use your phone’s camera on a
+              link QR. A text QR starts with POKEHUNT: and can be scanned or
+              pasted in the app. Sign in, then tap Catch. The server confirms
+              each capture before it appears in your collection.
+            </p>
+            <h2>03. Build your team</h2>
+            <p>
+              Choose up to six owned Pokémon. Casual teams receive legal
+              level-50 movesets and are validated by Pokémon Showdown. Activate
+              the team you want to battle with.
+            </p>
+            <h2>04. Earn your badge</h2>
+            <p>
+              Challenge an available Gym Leader during the battling phase. Once
+              accepted, enter the arena from your challenge queue. Each turn
+              allows 120 seconds; this also covers temporary disconnections. If
+              both players time out, the match is a tie. Service interruptions
+              cancel matches without rewards.
+            </p>
+            <h2>Fair play</h2>
+            <p>
+              Do not share QR photographs or encounter secrets. Static codes
+              cannot prove physical presence. Organisers may use staffed
+              checkpoints and rotate codes. Each trainer may claim an encounter
+              once.
+            </p>
+            <h2>Having trouble?</h2>
+            <p>
+              Camera access requires HTTPS (or localhost) and permission. Try
+              pasting the code if the camera is unavailable. Captures and
+              battles need internet. An inactive, expired or exhausted encounter
+              cannot be claimed; contact your event organiser.
+            </p>
+            <h2>Schedule</h2>
+            <p>
+              The organiser controls registration, hunting, battling, finals and
+              completion phases. Event times are shown in Asia/Kolkata. A public
+              schedule and organiser contact must be supplied before launch.
+            </p>
+          </>
+        )}
+      </div>
+    </>
+  );
+}

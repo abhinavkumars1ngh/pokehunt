@@ -1,0 +1,33 @@
+import type { NextConfig } from "next";
+import { backendOrigin } from "./src/lib/hosting";
+const config: NextConfig = {
+  distDir: process.env.NEXT_DIST_DIR || ".next",
+  async rewrites() {
+    const backend = backendOrigin();
+    return {
+      beforeFiles: backend
+        ? [{ source: "/api/:path*", destination: `${backend}/api/:path*` }]
+        : [],
+      afterFiles: [],
+      fallback: [],
+    };
+  },
+  serverExternalPackages: ["pokemon-showdown"],
+  async headers() {
+    return [
+      {
+        source: "/:path*",
+        headers: [
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Content-Type-Options", value: "nosniff" },
+          { key: "X-Frame-Options", value: "DENY" },
+          {
+            key: "Permissions-Policy",
+            value: "camera=(self), microphone=(), geolocation=()",
+          },
+        ],
+      },
+    ];
+  },
+};
+export default config;

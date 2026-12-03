@@ -1,0 +1,35 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: pokehunt
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: pokehunt
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U pokehunt]
+      interval: 5s
+      retries: 10
+  web:
+    build: .
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://pokehunt:${POSTGRES_PASSWORD}@db:5432/pokehunt
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on:
+      db: {condition: service_healthy}
+    restart: unless-stopped
+  battle:
+    build: .
+    command: ["./node_modules/.bin/tsx", "services/battle.ts"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://pokehunt:${POSTGRES_PASSWORD}@db:5432/pokehunt
+      BATTLE_HOST: 0.0.0.0
+    ports: ["127.0.0.1:3001:3001"]
+    depends_on:
+      db: {condition: service_healthy}
+    restart: unless-stopped
+volumes:
+  postgres-data:

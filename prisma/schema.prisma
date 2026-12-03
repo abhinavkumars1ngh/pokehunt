@@ -1,0 +1,214 @@
+generator client {
+  provider = "prisma-client-js"
+}
+datasource db {
+  provider = "postgresql"
+  url = env("DATABASE_URL")
+}
+enum Role {
+  TRAINER
+  GYM_LEADER
+  ADMIN
+}
+enum Phase {
+  REGISTRATION
+  HUNTING
+  BATTLING
+  FINALS
+  COMPLETED
+}
+model User {
+  id String @id @default(cuid())
+  googleSub String @unique
+  email String @unique
+  name String
+  image String?
+  role Role @default(TRAINER)
+  disabled Boolean @default(false)
+  registered Boolean @default(true)
+  createdAt DateTime @default(now())
+  lastLogin DateTime @default(now())
+  captures Capture[]
+  teams Team[]
+  points Points[]
+  badges UserBadge[]
+}
+model Event {
+  id String @id @default("campus")
+  name String @default("VIT Campus Hunt")
+  phase Phase @default(REGISTRATION)
+  paused Boolean @default(false)
+  huntingOverlap Boolean @default(false)
+  minTeam Int @default(1)
+  maxTeam Int @default(6)
+  capturePoints Int @default(10)
+  badgePoints Int @default(100)
+  startsAt DateTime?
+  endsAt DateTime?
+  announcement String @default("Your campus. Your adventure.")
+  encounters Encounter[]
+  pool EventPokemon[]
+}
+model Species {
+  id String @id
+  num Int
+  name String
+  types String[]
+  gen Int
+  stats Json
+  abilities String[]
+  legendary Boolean @default(false)
+  mythical Boolean @default(false)
+  evolution Json?
+  reference String
+  eventPool EventPokemon[]
+  encounters Encounter[]
+  captures Capture[]
+  @@index([num])
+}
+model EventPokemon {
+  id String @id @default(cuid())
+  eventId String
+  speciesId String
+  rarity String @default("COMMON")
+  event Event @relation(fields:[eventId], references:[id])
+  species Species @relation(fields:[speciesId], references:[id])
+  @@unique([eventId,speciesId])
+}
+model Encounter {
+  id String @id @default(cuid())
+  eventId String @default("campus")
+  speciesId String
+  tokenHash String @unique
+  location String
+  hint String @default("")
+  active Boolean @default(true)
+  startsAt DateTime @default(now())
+  expiresAt DateTime?
+  maxClaims Int?
+  claims Int @default(0)
+  createdBy String
+  createdAt DateTime @default(now())
+  event Event @relation(fields:[eventId], references:[id])
+  species Species @relation(fields:[speciesId], references:[id])
+  captures Capture[]
+}
+model Capture {
+  id String @id @default(cuid())
+  userId String
+  encounterId String
+  speciesId String
+  createdAt DateTime @default(now())
+  user User @relation(fields:[userId], references:[id])
+  encounter Encounter @relation(fields:[encounterId], references:[id])
+  species Species @relation(fields:[speciesId], references:[id])
+  members TeamMember[]
+  @@unique([userId,encounterId])
+  @@index([userId,createdAt])
+}
+model Team {
+  id String @id @default(cuid())
+  userId String
+  name String
+  active Boolean @default(false)
+  createdAt DateTime @default(now())
+  user User @relation(fields:[userId], references:[id])
+  members TeamMember[]
+}
+model TeamMember {
+  id String @id @default(cuid())
+  teamId String
+  captureId String
+  position Int
+  set Json
+  team Team @relation(fields:[teamId],references:[id],onDelete:Cascade)
+  capture Capture @relation(fields:[captureId],references:[id])
+  @@unique([teamId,position])
+  @@unique([teamId,captureId])
+}
+model Gym {
+  id String @id @default(cuid())
+  name String
+  type String
+  description String
+  badgeName String
+  leaderId String? @unique
+  available Boolean @default(false)
+  roster String[]
+  team Json
+  reward Int @default(100)
+  cooldownMinutes Int @default(10)
+  challenges Challenge[]
+  battles Battle[]
+  badges UserBadge[]
+}
+model Challenge {
+  id String @id @default(cuid())
+  trainerId String
+  gymId String
+  status String @default("PENDING")
+  createdAt DateTime @default(now())
+  gym Gym @relation(fields:[gymId],references:[id])
+  battle Battle?
+  @@index([trainerId,gymId,status])
+}
+model Battle {
+  id String @id @default(cuid())
+  challengeId String @unique
+  gymId String
+  trainerId String
+  leaderId String
+  trainerTeam Json
+  leaderTeam Json
+  status String @default("QUEUED")
+  winnerId String?
+  createdAt DateTime @default(now())
+  endedAt DateTime?
+  workerId String?
+  heartbeat DateTime?
+  challenge Challenge @relation(fields:[challengeId],references:[id])
+  gym Gym @relation(fields:[gymId],references:[id])
+  logs BattleEvent[]
+  @@index([status])
+}
+model BattleEvent {
+  id Int @id @default(autoincrement())
+  battleId String
+  slot String
+  data String
+  createdAt DateTime @default(now())
+  battle Battle @relation(fields:[battleId],references:[id])
+  @@index([battleId,slot,id])
+}
+model UserBadge {
+  id String @id @default(cuid())
+  userId String
+  gymId String
+  battleId String @unique
+  createdAt DateTime @default(now())
+  user User @relation(fields:[userId],references:[id])
+  gym Gym @relation(fields:[gymId],references:[id])
+  @@unique([userId,gymId])
+}
+model Points {
+  id String @id @default(cuid())
+  userId String
+  source String @unique
+  amount Int
+  createdAt DateTime @default(now())
+  user User @relation(fields:[userId],references:[id])
+  @@index([userId])
+}
+model Audit {
+  id String @id @default(cuid())
+  actorId String
+  action String
+  targetId String
+  reason String
+  createdAt DateTime @default(now())
+}
+model RateBucket {
+  key String @id
+  count Int @default(1)
+  expiresAt DateTime
+}

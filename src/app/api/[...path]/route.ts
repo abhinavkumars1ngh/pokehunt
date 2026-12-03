@@ -1,0 +1,835 @@
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { Prisma } from "@prisma/client";
+import { SignJWT } from "jose";
+import QRCode from "qrcode";
+import { PDFDocument, StandardFonts } from "pdf-lib";
+import { db, ensure, AppError, transaction, log } from "@/lib/db";
+import { currentUser, requireRole, sameOrigin, rateLimit } from "@/lib/auth";
+import { newToken, hashToken, tokenSchema } from "@/lib/security";
+import { casualSet, claim, ownedSets, Teams, validateSets } from "@/lib/game";
+import type { PokemonSet } from "pokemon-showdown/dist/sim/teams";
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+const id = z.string().min(1).max(100);
+const json = (data: unknown, status = 200) =>
+  NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
+const asJson = (data: unknown) => data as Prisma.InputJsonValue;
+async function handle(req: NextRequest) {
+  const path = req.nextUrl.pathname.replace(/^\/api\//, "").split("/");
+  const route = path.join("/");
+  const method = req.method;
+  try {
+    if (route === "health") {
+      await db.$queryRaw`SELECT 1`;
+      return json({ ok: true });
+    }
+    if (route === "public") {
+      const event = await db.event.findUnique({ where: { id: "campus" } });
+      return json({ event, googleConfigured: !!process.env.GOOGLE_CLIENT_ID });
+    }
+    const user = await currentUser(req);
+    await rateLimit(user.id, 120);
+    if (method !== "GET") {
+      sameOrigin(req);
+      ensure(
+        Number(req.headers.get("content-length") || 0) < 32768,
+        "Request too large.",
+        413,
+      );
+    }
+    const rawBody = method === "GET" ? "" : await req.text();
+    ensure(
+      new TextEncoder().encode(rawBody).length <= 32768,
+      "Request too large.",
+      413,
+    );
+    let body;
+    try {
+      body = rawBody ? JSON.parse(rawBody) : {};
+    } catch {
+      throw new AppError(400, "Invalid JSON body.");
+    }
+    if (route === "me" && method === "PATCH") {
+      const input = z
+        .object({ name: z.string().trim().min(2).max(32) })
+        .strict()
+        .parse(body);
+      return json(
+        await db.user.update({
+          where: { id: user.id },
+          data: input,
+          select: { id: true, name: true },
+        }),
+      );
+    }
+    if (route === "me")
+      return json({
+        user: {
+          id: user.id,
+          name: user.name,
+          role: user.role,
+          email: user.email,
+        },
+        event: await db.event.findUnique({ where: { id: "campus" } }),
+        captureCount: await db.capture.count({ where: { userId: user.id } }),
+        points:
+          (
+            await db.points.aggregate({
+              where: { userId: user.id },
+              _sum: { amount: true },
+            })
+          )._sum.amount ?? 0,
+        badges: await db.userBadge.findMany({
+          where: { userId: user.id },
+          include: {
+            gym: { select: { name: true, badgeName: true, type: true } },
+          },
+        }),
+      });
+    if (route === "pokedex")
+      return json(
+        await db.eventPokemon.findMany({
+          where: { eventId: "campus" },
+          include: { species: true },
+          orderBy: { species: { num: "asc" } },
+        }),
+      );
+    if (route === "collection")
+      return json(
+        await db.capture.findMany({
+          where: { userId: user.id },
+          include: { species: true },
+          orderBy: { createdAt: "desc" },
+        }),
+      );
+    if (path[0] === "pokemon" && method === "GET")
+      return json(await db.species.findUnique({ where: { id: path[1] } }));
+    if (path[0] === "encounters" && method === "GET") {
+      await rateLimit(`qr:${user.id}`, 30);
+      const encounter = await db.encounter.findUnique({
+        where: { tokenHash: hashToken(path[1]) },
+        select: {
+          id: true,
+          hint: true,
+          active: true,
+          startsAt: true,
+          expiresAt: true,
+          species: true,
+          maxClaims: true,
+          claims: true,
+        },
+      });
+      ensure(encounter, "Invalid or replaced code.", 404);
+      return json(encounter);
+    }
+    if (route === "captures/claim" && method === "POST") {
+      await rateLimit(`claim:${user.id}`, 20);
+      return json(await claim(user.id, tokenSchema.parse(body.token)));
+    }
+    if (route === "teams" && method === "GET")
+      return json(
+        await db.team.findMany({
+          where: { userId: user.id },
+          include: {
+            members: {
+              orderBy: { position: "asc" },
+              include: { capture: { include: { species: true } } },
+            },
+          },
+          orderBy: { createdAt: "desc" },
+        }),
+      );
+    if (path[0] === "teams" && ["POST", "PATCH", "DELETE"].includes(method)) {
+      const teamId = path[1];
+      if (teamId) {
+        const team = await db.team.findUnique({ where: { id: teamId } });
+        ensure(team?.userId === user.id, "Team not found.", 404);
+      }
+      if (method === "DELETE") {
+        await db.team.delete({ where: { id: teamId } });
+        return json({ ok: true });
+      }
+      if (path[2] === "activate") {
+        return json(
+          await transaction(async (tx) => {
+            const team = await tx.team.findUniqueOrThrow({
+              where: { id: teamId },
+              include: { members: { orderBy: { position: "asc" } } },
+            });
+            await ownedSets(
+              user.id,
+              team.members.map((m) => m.captureId),
+              tx,
+            );
+            await tx.team.updateMany({
+              where: { userId: user.id },
+              data: { active: false },
+            });
+            return tx.team.update({
+              where: { id: teamId },
+              data: { active: true },
+            });
+          }),
+        );
+      }
+      const input = z
+        .object({
+          name: z.string().trim().min(1).max(32),
+          captureIds: z.array(id).min(1).max(6),
+        })
+        .strict()
+        .parse(body);
+      return json(
+        await transaction(async (tx) => {
+          const sets = await ownedSets(user.id, input.captureIds, tx);
+          const data = {
+            name: input.name,
+            members: {
+              create: input.captureIds.map((captureId, position) => ({
+                captureId,
+                position,
+                set: asJson(sets[position]),
+              })),
+            },
+          };
+          if (teamId) {
+            await tx.teamMember.deleteMany({ where: { teamId } });
+            return tx.team.update({ where: { id: teamId }, data });
+          }
+          const first =
+            (await tx.team.count({ where: { userId: user.id } })) === 0;
+          return tx.team.create({
+            data: { ...data, userId: user.id, active: first },
+          });
+        }),
+      );
+    }
+    if (path[0] === "teams" && path[2] === "export") {
+      const team = await db.team.findUnique({
+        where: { id: path[1] },
+        include: { members: { orderBy: { position: "asc" } } },
+      });
+      ensure(team?.userId === user.id, "Team not found.", 404);
+      return new NextResponse(
+        Teams.export(team.members.map((m) => m.set as unknown as PokemonSet)),
+        {
+          headers: {
+            "Content-Type": "text/plain",
+            "Cache-Control": "no-store",
+          },
+        },
+      );
+    }
+    if (route === "gyms")
+      return json(
+        await db.gym.findMany({
+          select: {
+            id: true,
+            name: true,
+            type: true,
+            description: true,
+            badgeName: true,
+            available: true,
+            reward: true,
+            cooldownMinutes: true,
+          },
+        }),
+      );
+    if (path[0] === "gyms" && path[2] === "challenge" && method === "POST")
+      return json(
+        await transaction(async (tx) => {
+          ensure(user.registered, "Register for the event first.", 403);
+          const event = await tx.event.findUniqueOrThrow({
+            where: { id: "campus" },
+          });
+          ensure(
+            !event.paused && event.phase === "BATTLING",
+            "Gym challenges are not open.",
+          );
+          const gym = await tx.gym.findUniqueOrThrow({
+            where: { id: path[1] },
+          });
+          ensure(
+            gym.available && gym.leaderId,
+            "This Gym Leader is unavailable.",
+          );
+          ensure(gym.leaderId !== user.id, "You cannot challenge yourself.");
+          const team = await tx.team.findFirst({
+            where: { userId: user.id, active: true },
+            include: { members: true },
+          });
+          ensure(team, "Select an active team first.");
+          await ownedSets(
+            user.id,
+            team.members.map((m) => m.captureId),
+            tx,
+          );
+          const pending = await tx.challenge.findFirst({
+            where: {
+              trainerId: user.id,
+              status: { in: ["PENDING", "ACCEPTED"] },
+            },
+          });
+          ensure(!pending, "You already have a pending or active challenge.");
+          const recent = await tx.challenge.findFirst({
+            where: {
+              trainerId: user.id,
+              gymId: gym.id,
+              createdAt: {
+                gt: new Date(Date.now() - gym.cooldownMinutes * 60000),
+              },
+            },
+          });
+          ensure(!recent, "Please wait before challenging this gym again.");
+          return tx.challenge.create({
+            data: { trainerId: user.id, gymId: gym.id },
+          });
+        }),
+      );
+    if (route === "challenges")
+      return json(
+        await db.challenge.findMany({
+          where: { trainerId: user.id },
+          include: {
+            gym: { select: { name: true } },
+            battle: { select: { id: true, status: true } },
+          },
+          orderBy: { createdAt: "desc" },
+          take: 50,
+        }),
+      );
+    if (path[0] === "gym-leader") {
+      requireRole(user, "GYM_LEADER", "ADMIN");
+      const gym = await db.gym.findUnique({ where: { leaderId: user.id } });
+      ensure(gym, "No gym is assigned to your account.", 404);
+      if (route === "gym-leader/dashboard")
+        return json({
+          gym,
+          challenges: await db.challenge.findMany({
+            where: { gymId: gym.id },
+            include: { battle: { select: { id: true, status: true } } },
+            orderBy: { createdAt: "asc" },
+            take: 100,
+          }),
+        });
+      if (route === "gym-leader/availability" && method === "PATCH")
+        return json(
+          await db.gym.update({
+            where: { id: gym.id },
+            data: { available: z.boolean().parse(body.available) },
+          }),
+        );
+      if (route === "gym-leader/team" && method === "PATCH") {
+        const speciesIds = z.array(id).min(1).max(6).parse(body.speciesIds);
+        ensure(
+          speciesIds.every((s) => gym.roster.includes(s)),
+          "Choose Pokémon from your approved roster.",
+        );
+        const sets = speciesIds.map(casualSet);
+        validateSets(sets);
+        return json(
+          await db.gym.update({
+            where: { id: gym.id },
+            data: { team: asJson(sets) },
+          }),
+        );
+      }
+      if (path[1] === "challenges" && method === "POST")
+        return json(
+          await transaction(async (tx) => {
+            const challenge = await tx.challenge.findUniqueOrThrow({
+              where: { id: path[2] },
+            });
+            ensure(
+              challenge.gymId === gym.id && challenge.status === "PENDING",
+              "Challenge is no longer available.",
+            );
+            if (path[3] === "decline")
+              return tx.challenge.update({
+                where: { id: challenge.id },
+                data: { status: "DECLINED" },
+              });
+            ensure(path[3] === "accept", "Unknown action.");
+            const event = await tx.event.findUniqueOrThrow({
+              where: { id: "campus" },
+            });
+            ensure(
+              !event.paused && event.phase === "BATTLING",
+              "Battles are not open.",
+            );
+            const freshGym = await tx.gym.findUniqueOrThrow({
+              where: { id: gym.id },
+            });
+            ensure(
+              freshGym.leaderId === user.id && freshGym.available,
+              "Gym is unavailable.",
+            );
+            const trainer = await tx.user.findUniqueOrThrow({
+              where: { id: challenge.trainerId },
+            });
+            ensure(
+              !trainer.disabled && trainer.registered,
+              "Trainer is not eligible.",
+            );
+            const active = await tx.battle.findFirst({
+              where: {
+                status: { in: ["QUEUED", "ACTIVE"] },
+                OR: [{ leaderId: user.id }, { trainerId: challenge.trainerId }],
+              },
+            });
+            ensure(!active, "One of the players is already battling.");
+            const team = await tx.team.findFirst({
+              where: { userId: challenge.trainerId, active: true },
+              include: { members: { orderBy: { position: "asc" } } },
+            });
+            ensure(team, "Trainer needs an active team.");
+            const sets = await ownedSets(
+              challenge.trainerId,
+              team.members.map((m) => m.captureId),
+              tx,
+            );
+            const leaderSets = freshGym.team as unknown as PokemonSet[];
+            validateSets(leaderSets);
+            ensure(
+              leaderSets.every((s) =>
+                freshGym.roster.includes(
+                  s.species.toLowerCase().replace(/[^a-z0-9]/g, ""),
+                ),
+              ),
+              "Gym team is outside its approved roster.",
+            );
+            await tx.challenge.update({
+              where: { id: challenge.id },
+              data: { status: "ACCEPTED" },
+            });
+            return tx.battle.create({
+              data: {
+                challengeId: challenge.id,
+                gymId: gym.id,
+                trainerId: challenge.trainerId,
+                leaderId: user.id,
+                trainerTeam: asJson(sets),
+                leaderTeam: asJson(leaderSets),
+              },
+            });
+          }),
+        );
+    }
+    if (route === "battles")
+      return json(
+        await db.battle.findMany({
+          where: { OR: [{ trainerId: user.id }, { leaderId: user.id }] },
+          select: {
+            id: true,
+            status: true,
+            winnerId: true,
+            createdAt: true,
+            gym: { select: { name: true } },
+          },
+          orderBy: { createdAt: "desc" },
+          take: 100,
+        }),
+      );
+    if (path[0] === "battles" && path[1]) {
+      const battle = await db.battle.findUnique({ where: { id: path[1] } });
+      ensure(
+        battle && [battle.trainerId, battle.leaderId].includes(user.id),
+        "Battle not found.",
+        404,
+      );
+      if (path[2] === "events" && method === "GET")
+        return json(
+          await db.battleEvent.findMany({
+            where: {
+              battleId: battle.id,
+              slot: battle.trainerId === user.id ? "p1" : "p2",
+            },
+            select: { id: true, data: true },
+            orderBy: { id: "asc" },
+          }),
+        );
+      if (path[2] === "join" && method === "POST") {
+        ensure(
+          ["QUEUED", "ACTIVE"].includes(battle.status),
+          "This battle has ended.",
+        );
+        const secret = process.env.BATTLE_SERVICE_SECRET;
+        ensure(
+          secret && secret.length >= 32,
+          "Battle service is not configured.",
+          503,
+        );
+        const slot = battle.trainerId === user.id ? "p1" : "p2";
+        const token = await new SignJWT({ battleId: battle.id, slot })
+          .setProtectedHeader({ alg: "HS256" })
+          .setSubject(user.id)
+          .setAudience("pokehunt-battle")
+          .setIssuer("pokehunt")
+          .setIssuedAt()
+          .setExpirationTime("2m")
+          .sign(new TextEncoder().encode(secret));
+        return json({
+          token,
+          url: process.env.BATTLE_SERVICE_URL || "ws://localhost:3001",
+          slot,
+        });
+      }
+      return json({
+        id: battle.id,
+        status: battle.status,
+        winnerId: battle.winnerId,
+        createdAt: battle.createdAt,
+      });
+    }
+    if (route === "leaderboard") {
+      const rows = await db.points.groupBy({
+        by: ["userId"],
+        _sum: { amount: true },
+        orderBy: { _sum: { amount: "desc" } },
+        take: 100,
+      });
+      const users = await db.user.findMany({
+        where: { id: { in: rows.map((r) => r.userId) }, disabled: false },
+        select: { id: true, name: true },
+      });
+      return json(
+        rows
+          .filter((r) => users.some((u) => u.id === r.userId))
+          .map((r) => ({
+            id: r.userId,
+            name: users.find((u) => u.id === r.userId)!.name,
+            points: r._sum.amount,
+          }))
+          .sort(
+            (a, b) =>
+              (b.points ?? 0) - (a.points ?? 0) || a.id.localeCompare(b.id),
+          ),
+      );
+    }
+    if (path[0] === "admin") {
+      requireRole(user, "ADMIN");
+      if (route === "admin/overview")
+        return json({
+          event: await db.event.findUnique({ where: { id: "campus" } }),
+          users: await db.user.findMany({
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              role: true,
+              disabled: true,
+            },
+            orderBy: { createdAt: "desc" },
+            take: 300,
+          }),
+          encounters: await db.encounter.findMany({
+            select: {
+              id: true,
+              location: true,
+              hint: true,
+              active: true,
+              claims: true,
+              maxClaims: true,
+              expiresAt: true,
+              species: { select: { name: true } },
+            },
+            orderBy: { createdAt: "desc" },
+          }),
+          gyms: await db.gym.findMany(),
+          battles: await db.battle.findMany({
+            select: {
+              id: true,
+              status: true,
+              createdAt: true,
+              heartbeat: true,
+            },
+            orderBy: { createdAt: "desc" },
+            take: 30,
+          }),
+          audit: await db.audit.findMany({
+            orderBy: { createdAt: "desc" },
+            take: 50,
+          }),
+          species: await db.species.findMany({
+            select: { id: true, name: true, num: true },
+            orderBy: { num: "asc" },
+          }),
+        });
+      const reason = z.string().trim().min(5).max(300).parse(body.reason);
+      const audit = (
+        tx: Prisma.TransactionClient,
+        action: string,
+        targetId: string,
+      ) =>
+        tx.audit.create({
+          data: { actorId: user.id, action, targetId, reason },
+        });
+      if (route === "admin/event" && method === "PATCH") {
+        const data = z
+          .object({
+            phase: z.enum([
+              "REGISTRATION",
+              "HUNTING",
+              "BATTLING",
+              "FINALS",
+              "COMPLETED",
+            ]),
+            paused: z.boolean(),
+            huntingOverlap: z.boolean(),
+            announcement: z.string().max(300),
+            minTeam: z.number().int().min(1).max(6),
+            maxTeam: z.number().int().min(1).max(6),
+          })
+          .parse(body);
+        ensure(
+          data.minTeam <= data.maxTeam,
+          "Minimum team size exceeds maximum.",
+        );
+        return json(
+          await transaction(async (tx) => {
+            await audit(tx, "event.update", "campus");
+            return tx.event.update({ where: { id: "campus" }, data });
+          }),
+        );
+      }
+      if (route === "admin/users" && method === "PATCH") {
+        const data = z
+          .object({
+            id,
+            role: z.enum(["TRAINER", "GYM_LEADER", "ADMIN"]),
+            disabled: z.boolean(),
+          })
+          .parse(body);
+        ensure(
+          data.id !== user.id,
+          "You cannot change your own administrator access.",
+        );
+        return json(
+          await transaction(async (tx) => {
+            await audit(tx, "user.update", data.id);
+            if (data.role !== "GYM_LEADER" || data.disabled)
+              await tx.gym.updateMany({
+                where: { leaderId: data.id },
+                data: { available: false, leaderId: null },
+              });
+            return tx.user.update({
+              where: { id: data.id },
+              data: { role: data.role, disabled: data.disabled },
+              select: { id: true, role: true, disabled: true },
+            });
+          }),
+        );
+      }
+      if (route === "admin/encounters" && method === "POST") {
+        const data = z
+          .object({
+            speciesId: id,
+            location: z.string().min(1).max(200),
+            hint: z.string().max(200).default(""),
+            maxClaims: z.number().int().min(1).nullable().default(null),
+            expiresAt: z.string().datetime().nullable().default(null),
+          })
+          .parse(body);
+        const token = newToken();
+        const encounter = await transaction(async (tx) => {
+          const pool = await tx.eventPokemon.findUnique({
+            where: {
+              eventId_speciesId: {
+                eventId: "campus",
+                speciesId: data.speciesId,
+              },
+            },
+          });
+          ensure(pool, "Enable this Pokémon in the event pool first.");
+          const e = await tx.encounter.create({
+            data: {
+              ...data,
+              expiresAt: data.expiresAt ? new Date(data.expiresAt) : null,
+              createdBy: user.id,
+              tokenHash: hashToken(token),
+            },
+          });
+          await audit(tx, "encounter.create", e.id);
+          return e;
+        });
+        return json({
+          id: encounter.id,
+          token,
+          url: `${process.env.APP_URL}/catch/${token}`,
+        });
+      }
+      if (path[1] === "encounters" && method === "PATCH") {
+        const rotate = z.boolean().default(false).parse(body.rotate);
+        const active = z.boolean().default(true).parse(body.active);
+        const token = rotate ? newToken() : null;
+        await transaction(async (tx) => {
+          await tx.encounter.update({
+            where: { id: path[2] },
+            data: { active, ...(token ? { tokenHash: hashToken(token) } : {}) },
+          });
+          await audit(
+            tx,
+            rotate ? "encounter.rotate" : "encounter.status",
+            path[2],
+          );
+        });
+        return json({
+          ok: true,
+          ...(token
+            ? { token, url: `${process.env.APP_URL}/catch/${token}` }
+            : {}),
+        });
+      }
+      if (route === "admin/pool" && method === "POST") {
+        const speciesId = id.parse(body.speciesId);
+        await transaction(async (tx) => {
+          await tx.eventPokemon.upsert({
+            where: { eventId_speciesId: { eventId: "campus", speciesId } },
+            create: { eventId: "campus", speciesId },
+            update: {},
+          });
+          await audit(tx, "pool.enable", speciesId);
+        });
+        return json({ ok: true });
+      }
+      if (path[1] === "gyms" && ["POST", "PATCH"].includes(method)) {
+        const input = z
+          .object({
+            name: z.string().min(2).max(50),
+            type: z.string().min(2).max(20),
+            description: z.string().max(300),
+            badgeName: z.string().min(2).max(50),
+            leaderId: id.nullable(),
+            roster: z.array(id).min(1).max(12),
+          })
+          .parse(body);
+        if (input.leaderId) {
+          const leader = await db.user.findUnique({
+            where: { id: input.leaderId },
+          });
+          ensure(
+            leader?.role === "GYM_LEADER" && !leader.disabled,
+            "Assign an active Gym Leader.",
+          );
+        }
+        const sets = input.roster.slice(0, 6).map(casualSet);
+        validateSets(sets);
+        return json(
+          await transaction(async (tx) => {
+            const gym = path[2]
+              ? await tx.gym.update({
+                  where: { id: path[2] },
+                  data: { ...input, team: asJson(sets), available: false },
+                })
+              : await tx.gym.create({ data: { ...input, team: asJson(sets) } });
+            await audit(tx, path[2] ? "gym.update" : "gym.create", gym.id);
+            return gym;
+          }),
+        );
+      }
+      if (route === "admin/qr" && method === "POST") {
+        const tokens = z.array(tokenSchema).min(1).max(24).parse(body.tokens);
+        const mode = z.enum(["url", "text"]).default("url").parse(body.mode);
+        const format = z.enum(["svg", "png", "pdf"]).parse(body.format);
+        for (const token of tokens)
+          ensure(
+            await db.encounter.findUnique({
+              where: { tokenHash: hashToken(token) },
+            }),
+            "Encounter not found.",
+          );
+        const contents = tokens.map((t) =>
+          mode === "url"
+            ? `${process.env.APP_URL}/catch/${t}`
+            : `POKEHUNT:${t}`,
+        );
+        let bytes: Uint8Array | string;
+        let mime: string;
+        if (format === "pdf") {
+          const doc = await PDFDocument.create();
+          const font = await doc.embedFont(StandardFonts.Helvetica);
+          for (let i = 0; i < contents.length; i += 6) {
+            const page = doc.addPage([595, 842]);
+            for (let j = 0; j < 6 && i + j < contents.length; j++) {
+              const x = 40 + (j % 2) * 285;
+              const y = 580 - Math.floor(j / 2) * 260;
+              const png = await doc.embedPng(
+                await QRCode.toBuffer(contents[i + j], {
+                  width: 480,
+                  margin: 4,
+                  errorCorrectionLevel: "H",
+                }),
+              );
+              page.drawImage(png, { x, y, width: 210, height: 210 });
+              page.drawText("POKEHUNT - A wild encounter!", {
+                x,
+                y: y - 16,
+                size: 12,
+                font,
+              });
+              page.drawText(
+                mode === "text"
+                  ? "Scan inside PokeHunt to discover."
+                  : "Scan. Sign in. Tap Catch.",
+                { x, y: y - 34, size: 10, font },
+              );
+            }
+          }
+          bytes = await doc.save();
+          mime = "application/pdf";
+        } else if (format === "svg") {
+          bytes = await QRCode.toString(contents[0], {
+            type: "svg",
+            margin: 4,
+            errorCorrectionLevel: "H",
+          });
+          mime = "image/svg+xml";
+        } else {
+          bytes = await QRCode.toBuffer(contents[0], {
+            width: 800,
+            margin: 4,
+            errorCorrectionLevel: "H",
+          });
+          mime = "image/png";
+        }
+        return new NextResponse(
+          typeof bytes === "string"
+            ? bytes
+            : (new Uint8Array(bytes) as BodyInit),
+          {
+            headers: {
+              "Content-Type": mime,
+              "Content-Disposition": `attachment; filename="pokehunt-encounters.${format}"`,
+              "Cache-Control": "no-store",
+            },
+          },
+        );
+      }
+    }
+    throw new AppError(404, "This action was not found.");
+  } catch (error) {
+    const status =
+      error instanceof AppError
+        ? error.status
+        : error instanceof z.ZodError
+          ? 400
+          : 500;
+    const message =
+      error instanceof AppError
+        ? error.message
+        : error instanceof z.ZodError
+          ? error.issues.map((i) => i.message).join(" ")
+          : "Something went wrong. Please try again.";
+    log("api.error", {
+      route: path[0],
+      status,
+      correlationId: crypto.randomUUID(),
+      ...(status === 500
+        ? { errorType: error instanceof Error ? error.name : "unknown" }
+        : {}),
+    });
+    return json({ error: message }, status);
+  }
+}
+export { handle as GET, handle as POST, handle as PATCH, handle as DELETE };

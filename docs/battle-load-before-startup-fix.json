@@ -1,0 +1,11 @@
+{
+  "timestamp": "2026-12-02T18:44:31.367Z",
+  "battles": 150,
+  "simultaneousConnections": 269,
+  "authenticatedPlayers": 269,
+  "connectionMs": 315,
+  "totalMs": 41145,
+  "completed": 119,
+  "protocolErrors": 31,
+  "environment": "Local single worker; sequential socket establishment, simultaneous play; not a deployment guarantee"
+}

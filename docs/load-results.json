@@ -1,0 +1,32 @@
+{
+  "timestamp": "2026-12-02T18:37:43.043Z",
+  "environment": "Local PostgreSQL + Next.js production build, single host; not a hosting capacity guarantee",
+  "participants": 300,
+  "profile": {
+    "requests": 300,
+    "wallMs": 228,
+    "p50Ms": 131,
+    "p95Ms": 190,
+    "maxMs": 195,
+    "statusCounts": {
+      "0": 18,
+      "200": 282
+    }
+  },
+  "captures": {
+    "requests": 300,
+    "wallMs": 695,
+    "p50Ms": 421,
+    "p95Ms": 664,
+    "maxMs": 687,
+    "statusCounts": {
+      "200": 300
+    }
+  },
+  "actualCaptures": 300,
+  "connections": [
+    {
+      "count": 45
+    }
+  ]
+}

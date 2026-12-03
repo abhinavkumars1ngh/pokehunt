@@ -1,0 +1,106 @@
+import type { NextAuthOptions } from "next-auth";
+import GoogleProvider from "next-auth/providers/google";
+import { getToken } from "next-auth/jwt";
+import type { NextRequest } from "next/server";
+import { db, ensure, log } from "./db";
+import { validIdentity } from "./security";
+export const authOptions: NextAuthOptions = {
+  secret: process.env.NEXTAUTH_SECRET,
+  session: { strategy: "jwt", maxAge: 60 * 60 * 12 },
+  providers: [
+    GoogleProvider({
+      clientId: process.env.GOOGLE_CLIENT_ID ?? "",
+      clientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",
+      authorization: {
+        params: { scope: "openid email profile", hd: "vitstudent.ac.in" },
+      },
+      checks: ["pkce", "state", "nonce"],
+    }),
+  ],
+  pages: { signIn: "/login", error: "/login" },
+  callbacks: {
+    async signIn({ profile }) {
+      if (
+        !profile ||
+        !validIdentity(profile as unknown as Record<string, unknown>)
+      ) {
+        log("auth.rejected");
+        return false;
+      }
+      const p = profile as unknown as {
+        sub: string;
+        email: string;
+        name: string;
+        picture?: string;
+      };
+      const user = await db.user.upsert({
+        where: { googleSub: p.sub },
+        create: {
+          googleSub: p.sub,
+          email: p.email.toLowerCase(),
+          name: p.name || "Trainer",
+          image: p.picture,
+        },
+        update: { email: p.email.toLowerCase(), lastLogin: new Date() },
+      });
+      return !user.disabled;
+    },
+    async jwt({ token, account }) {
+      if (account) token.googleSub = account.providerAccountId;
+      return token;
+    },
+    async redirect({ url, baseUrl }) {
+      if (url.startsWith("/") && !url.startsWith("//")) return baseUrl + url;
+      try {
+        if (new URL(url).origin === baseUrl) return url;
+      } catch {}
+      return baseUrl;
+    },
+  },
+};
+export async function currentUser(req: NextRequest) {
+  const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
+  ensure(
+    typeof token?.googleSub === "string",
+    "Sign in with your university account.",
+    401,
+  );
+  const user = await db.user.findUnique({
+    where: { googleSub: token.googleSub },
+  });
+  ensure(user && !user.disabled, "Account unavailable.", 403);
+  return user;
+}
+export function requireRole(user: { role: string }, ...roles: string[]) {
+  ensure(
+    roles.includes(user.role),
+    "You do not have permission for this action.",
+    403,
+  );
+}
+export function sameOrigin(req: NextRequest) {
+  const expected = new URL(process.env.APP_URL || "http://localhost:3000")
+    .origin;
+  ensure(
+    req.headers.get("origin") === expected,
+    "Invalid request origin.",
+    403,
+  );
+  ensure(
+    req.headers.get("content-type")?.includes("application/json"),
+    "JSON request required.",
+    415,
+  );
+}
+export async function rateLimit(key: string, max = 60) {
+  const now = new Date();
+  const bucket = await db.rateBucket.upsert({
+    where: { key: `${key}:${Math.floor(now.getTime() / 60000)}` },
+    create: {
+      key: `${key}:${Math.floor(now.getTime() / 60000)}`,
+      expiresAt: new Date(now.getTime() + 120000),
+    },
+    update: { count: { increment: 1 } },
+  });
+  ensure(bucket.count <= max, "Too many requests. Try again in a minute.", 429);
+}
