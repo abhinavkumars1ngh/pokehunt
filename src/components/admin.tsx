@@ -72,6 +72,7 @@ export function Admin() {
     setLeader(g?.leaderId || ""); setRoster(g?.roster.join(",") || "pikachu");
     setDescription(g?.description || ""); setBadge(g?.badgeName || ""); setPick("");
   }
+  const [editingPlayer,setEditingPlayer] = useState("");
   const [resetScopes, setResetScopes] = useState<Record<string,string>>({});
   const [busy, setBusy] = useState(false);
   const load = () => api<Overview>("admin/overview").then(setData);
@@ -477,6 +478,10 @@ export function Admin() {
                     Save
                   </button>
                   <div>
+                    <button className="secondary" onClick={()=>setEditingPlayer(editingPlayer===u.id ? "" : u.id)}>{editingPlayer===u.id ? "Close teams" : "Manage teams"}</button>
+                    {editingPlayer===u.id && <PlayerTeams key={u.id} player={u} reason={reason}/>}
+                  </div>
+                  <div>
                     <select aria-label={`Progress to reset for ${u.email}`} value={resetScopes[u.id] || ""} onChange={e=>setResetScopes({...resetScopes,[u.id]:e.target.value})}>
                       <option value="">Choose progress to reset</option>
                       <option value="points">Points only</option>
@@ -645,4 +650,39 @@ export function Admin() {
       )}
     </>
   );
+}
+
+type PlayerTeam = {id:string;name:string;active:boolean;members:{captureId:string}[]};
+type TeamOptions = {teams:PlayerTeam[];captures:{id:string;species:{name:string}}[]};
+function PlayerTeams({player,reason}:{player:{id:string;name:string};reason:string}) {
+  const path = "admin/users/"+player.id+"/teams";
+  const [options,setOptions]=useState<TeamOptions|null>(null);
+  const [id,setId]=useState("");
+  const [name,setName]=useState("");
+  const [slots,setSlots]=useState<string[]>([]);
+  const [activate,setActivate]=useState(false);
+  const [message,setMessage]=useState("");
+  const [saving,setSaving]=useState(false);
+  function select(team?:PlayerTeam) {
+    setId(team?.id || ""); setName(team?.name || ""); setSlots(team?.members.map(m=>m.captureId) || []); setActivate(!!team?.active);
+  }
+  useEffect(()=>{let live=true;api<TeamOptions>(path).then(d=>{if(live){setOptions(d);select(d.teams.find(t=>t.active)||d.teams[0]);}}).catch(e=>{if(live)setMessage(e.message)});return ()=>{live=false}},[path]);
+  return <fieldset disabled={saving}><legend>{player.name}’s teams</legend>
+    {options && <>
+      <label>Team<select value={id} onChange={e=>select(options.teams.find(t=>t.id===e.target.value))}><option value="">New team</option>{options.teams.map(t=><option key={t.id} value={t.id}>{t.name}{t.active?" (active)":""}</option>)}</select></label>
+      <label>Team name<input maxLength={32} value={name} onChange={e=>setName(e.target.value)}/></label>
+      {slots.map((value,i)=><div key={i}><label>Slot {i+1}<select value={value} onChange={e=>setSlots(slots.map((v,j)=>j===i?e.target.value:v))}><option value="">Choose Pokémon</option>{options.captures.map(c=><option key={c.id} value={c.id} disabled={c.id!==value && slots.includes(c.id)}>{c.species.name}</option>)}</select></label>
+        <button className="secondary" disabled={i===0} onClick={()=>{const next=[...slots];[next[i-1],next[i]]=[next[i],next[i-1]];setSlots(next)}}>Move up</button>
+        <button className="secondary" onClick={()=>setSlots(slots.filter((_,j)=>j!==i))}>Remove slot</button></div>)}
+      {options.captures.length===0 && <p>This player needs to catch a Pokémon first.</p>}
+      <button className="secondary" disabled={slots.length>=Math.min(6,options.captures.length)||slots.includes("")} onClick={()=>setSlots([...slots,""])}>Add slot</button>
+      <label><input type="checkbox" checked={activate} disabled={options.teams.some(t=>t.id===id && t.active)} onChange={e=>setActivate(e.target.checked)}/> Use as active team</label>
+      <button disabled={!name.trim() || !slots.length || slots.includes("") || reason.trim().length<5} onClick={async()=>{
+        setSaving(true);setMessage("");
+        try {const saved=await api<{id:string}>(path,"POST",{teamId:id||null,name,captureIds:slots,activate,reason});const d=await api<TeamOptions>(path);setOptions(d);select(d.teams.find(t=>t.id===saved.id));setMessage("Team saved.");}
+        catch(e){setMessage((e as Error).message)}finally{setSaving(false)}
+      }}>Save team</button>
+    </>}
+    <p role="status">{message || (!options?"Loading teams…":"")}</p>
+  </fieldset>;
 }
