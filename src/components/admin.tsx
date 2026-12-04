@@ -72,6 +72,7 @@ export function Admin() {
     setLeader(g?.leaderId || ""); setRoster(g?.roster.join(",") || "pikachu");
     setDescription(g?.description || ""); setBadge(g?.badgeName || ""); setPick("");
   }
+  const [resetScopes, setResetScopes] = useState<Record<string,string>>({});
   const [busy, setBusy] = useState(false);
   const load = () => api<Overview>("admin/overview").then(setData);
   useEffect(() => {
@@ -475,6 +476,22 @@ export function Admin() {
                   >
                     Save
                   </button>
+                  <div>
+                    <select aria-label={`Progress to reset for ${u.email}`} value={resetScopes[u.id] || ""} onChange={e=>setResetScopes({...resetScopes,[u.id]:e.target.value})}>
+                      <option value="">Choose progress to reset</option>
+                      <option value="points">Points only</option>
+                      <option value="teams">Teams and pending challenges</option>
+                      <option value="collection">Pokémon, teams and capture points</option>
+                      <option value="badges">Badges and badge points</option>
+                      <option value="all">All points, teams, Pokémon and badges</option>
+                    </select>
+                    <button type="button" className="secondary" disabled={busy || !resetScopes[u.id]} onClick={async()=>{
+                      const scope = resetScopes[u.id];
+                      const effects: Record<string,string> = {points:"all points",teams:"all teams and pending trainer challenges",collection:"all catches, teams, pending trainer challenges and capture points (stations can be claimed again)",badges:"all badges and badge points",all:"all points, catches, teams, pending trainer challenges and badges (stations can be claimed again)"};
+                      if (!window.confirm(`Permanently reset ${effects[scope]} for ${u.name} (${u.email})?`)) return;
+                      if(await mutate("admin/users/"+u.id+"/reset","POST",{scope})) setResetScopes(prev=>({...prev,[u.id]:""}));
+                    }}>Reset player progress</button>
+                  </div>
                 </div>
               ))}
             </section>

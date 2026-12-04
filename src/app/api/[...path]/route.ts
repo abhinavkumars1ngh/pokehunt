@@ -602,6 +602,35 @@ async function handle(req: NextRequest) {
           }),
         );
       }
+      if (path.length === 4 && path[1] === "users" && path[3] === "reset" && method === "POST") {
+        const playerId = id.parse(path[2]);
+        const scope = z.enum(["points", "teams", "collection", "badges", "all"]).parse(body.scope);
+        return json(await transaction(async tx => {
+          await tx.$queryRaw`SELECT id FROM "User" WHERE id=${playerId} FOR UPDATE`;
+          await tx.user.findUniqueOrThrow({where:{id:playerId}});
+          ensure(!await tx.battle.count({where:{OR:[{trainerId:playerId},{leaderId:playerId}],status:{in:["ACTIVE","QUEUED"]}}}), "Finish this player’s current battle before resetting progress.");
+          const collection = scope === "collection" || scope === "all";
+          if (scope === "teams" || collection) {
+            await tx.challenge.updateMany({where:{trainerId:playerId,status:"PENDING"},data:{status:"DECLINED"}});
+            await tx.team.deleteMany({where:{userId:playerId}});
+          }
+          if (collection) {
+            const captures = await tx.capture.findMany({where:{userId:playerId},select:{encounterId:true}});
+            for (const capture of captures) {
+              await tx.encounter.updateMany({where:{id:capture.encounterId,claims:{gt:0}},data:{claims:{decrement:1}}});
+            }
+            await tx.capture.deleteMany({where:{userId:playerId}});
+            await tx.points.deleteMany({where:{userId:playerId,source:{startsWith:"capture:"}}});
+          }
+          if (scope === "badges" || scope === "all") {
+            await tx.userBadge.deleteMany({where:{userId:playerId}});
+            await tx.points.deleteMany({where:{userId:playerId,source:{startsWith:"badge:"}}});
+          }
+          if (scope === "points" || scope === "all") await tx.points.deleteMany({where:{userId:playerId}});
+          await audit(tx,"player.reset."+scope,playerId);
+          return {ok:true};
+        }));
+      }
       if (route === "admin/users" && method === "PATCH") {
         const data = z
           .object({
