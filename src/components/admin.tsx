@@ -1,6 +1,8 @@
 "use client";
 import { useEffect, useState } from "react";
 import { api } from "./hunt-app";
+import eligibleSpecies from "../lib/gym-eligible-species.json";
+const gymEligible = new Set(eligibleSpecies);
 type Overview = {
   event: {
     phase: string;
@@ -153,7 +155,7 @@ export function Admin() {
           maxLength={300}
         />
       </label>
-      <p role="status">{message}</p>
+      {tab !== "gyms" && <p role="status">{message}</p>}
       {data && (
         <>
           {tab === "encounters" && (
@@ -482,21 +484,26 @@ export function Admin() {
               className="panel"
               onSubmit={(e) => {
                 e.preventDefault();
+                const ids = roster.split(",").filter(Boolean);
+                if (pick.trim()) {
+                  const value = pick.trim().toLowerCase();
+                  const species = data.species.find(s => s.id === value || s.name.toLowerCase() === value);
+                  if (!species || !gymEligible.has(species.id)) {setMessage("Choose a suggested Pokémon that supports gym battles.");return;}
+                  if (!ids.includes(species.id)) ids.push(species.id);
+                }
+                if (ids.length < 1 || ids.length > 12) {setMessage("Choose 1–12 Pokémon for the leader.");return;}
                 void mutate(
                   gymEdit ? `admin/gyms/${gymEdit}` : "admin/gyms",
                   gymEdit ? "PATCH" : "POST",
                   {
-                    name: gymName,
+                    name: gymName.trim(),
                     type: gymType,
                     description,
-                    badgeName: badge || `${gymName} Badge`,
+                    badgeName: badge.trim() || `${gymName.trim().slice(0,44)} Badge`,
                     leaderId: leader || null,
-                    roster: roster
-                      .split(",")
-                      .map((s) => s.trim().toLowerCase())
-                      .filter(Boolean),
+                    roster: ids,
                   },
-                );
+                ).then(ok => {if (ok) {if (!gymEdit) selectGym(""); else {setRoster(ids.join(","));setPick("");} setMessage(gymEdit ? "Gym updated." : "Gym created.");}});
               }}
             >
               <h2>{gymEdit ? "Edit gym" : "Create a gym"}</h2>
@@ -517,7 +524,7 @@ export function Admin() {
               <label>
                 Name
                 <input
-                  required
+                  required minLength={2} maxLength={50}
                   value={gymName}
                   onChange={(e) => setGymName(e.target.value)}
                 />
@@ -538,7 +545,7 @@ export function Admin() {
                 >
                   <option value="">Assign later</option>
                   {data.users
-                    .filter((u) => ["GYM_LEADER","ADMIN"].includes(u.role) && !u.disabled)
+                    .filter((u) => ["GYM_LEADER","ADMIN"].includes(u.role) && !u.disabled && !data.gyms.some(g=>g.id!==gymEdit && g.leaderId===u.id))
                     .map((u) => (
                       <option key={u.id} value={u.id}>
                         {u.name}
@@ -547,14 +554,15 @@ export function Admin() {
                 </select>
               </label>
               <fieldset><legend>Leader Pokémon</legend>
-                <p>Choose up to 12. After a roster change, the first six form the starting team.</p>
+                <p>Mix any types. Choose up to 12 battle-ready Pokémon. After a roster change, the first six form the starting team.</p>
                 {roster.split(",").filter(Boolean).map(id=><button key={id} type="button" className="secondary" aria-label={"Remove "+id} onClick={()=>setRoster(roster.split(",").filter(s=>s!==id).join(","))}>{data.species.find(s=>s.id===id)?.name || id} ×</button>)}
                 <label>Add Pokémon<input list="gym-species" value={pick} onChange={e=>setPick(e.target.value)} /></label>
-                <datalist id="gym-species">{data.species.map(s=><option key={s.id} value={s.name}/>)}</datalist>
+                <datalist id="gym-species">{data.species.filter(s=>gymEligible.has(s.id)).map(s=><option key={s.id} value={s.name}/>)}</datalist>
                 <button type="button" className="secondary" disabled={busy || roster.split(",").filter(Boolean).length>=12} onClick={()=>{
                   const value=pick.trim().toLowerCase();
                   const species=data.species.find(s=>s.id===value || s.name.toLowerCase()===value);
-                  if(!species || roster.split(",").includes(species.id)) {setMessage("Choose a Pokémon that is not already on this roster.");return;}
+                  if(!species || !gymEligible.has(species.id)) {setMessage("Choose a suggested Pokémon that supports gym battles.");return;}
+                  if(roster.split(",").includes(species.id)) {setMessage("Choose a Pokémon that is not already on this roster.");return;}
                   setRoster([roster,species.id].filter(Boolean).join(","));setPick("");
                 }}>Add to roster</button>
               </fieldset>
@@ -567,6 +575,7 @@ export function Admin() {
                   if(await mutate("admin/gyms/"+gymEdit,"DELETE",{})) selectGym("");
                 }
               }}>Delete gym</button>}
+              <p role="status">{message}</p>
               <h3>Published gyms</h3>
               {data.gyms.map((g) => (
                 <button type="button" className="secondary" key={g.id} onClick={()=>selectGym(g.id)}>Edit {g.name}</button>
