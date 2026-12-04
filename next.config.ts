@@ -2,6 +2,14 @@ import type { NextConfig } from "next";
 import { backendOrigin } from "./src/lib/hosting";
 const config: NextConfig = {
   distDir: process.env.NEXT_DIST_DIR || ".next",
+  async redirects() {
+    return [{
+      source: "/:path*",
+      has: [{ type: "host", value: "pokehunt-abhinav-kumar-singhs-projects\\.vercel\\.app" }],
+      destination: "https://pokehunt-anime-realm.vercel.app/:path*",
+      permanent: false,
+    }];
+  },
   async rewrites() {
     const backend = backendOrigin();
     return {

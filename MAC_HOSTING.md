@@ -19,7 +19,7 @@ npm ci
 npm run db:migrate
 npm run db:seed
 npm run build
-npm run host:mac -- https://YOUR-PRODUCTION-DOMAIN.vercel.app --sync-vercel
+npm run host:mac -- https://pokehunt-anime-realm.vercel.app --sync-vercel
 ```
 
 The launcher starts two tunnels, the API on `127.0.0.1:3300`, the battle worker on `127.0.0.1:3301`, and caffeinate. It updates Vercel's production `MAC_BACKEND_ORIGIN` and deploys when `--sync-vercel` is provided. Keep that terminal open. Ctrl+C shuts down only the launcher's own processes. Check `.hosting/runtime.json` for current non-secret endpoint URLs. This folder is ignored by Git and deployment upload.
@@ -30,7 +30,7 @@ For an existing stable tunnel setup, set `MAC_API_TUNNEL_URL` and `MAC_BATTLE_TU
 
 Register the exact production callback with the Google OAuth web client:
 
-`https://YOUR-PRODUCTION-DOMAIN.vercel.app/api/auth/callback/google`
+`https://pokehunt-anime-realm.vercel.app/api/auth/callback/google`
 
 The launcher sets both APP_URL and NEXTAUTH_URL to that Vercel origin for the Mac processes, and uses the WSS tunnel for battle connections. Print QR cards only after the canonical Vercel domain is fixed. Temporary backend tunnel changes do not change printed QR URLs.
 

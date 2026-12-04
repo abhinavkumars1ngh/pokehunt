@@ -5,13 +5,15 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
+from urllib.error import URLError
 from urllib.request import urlopen
 
 
 ROOT = Path(__file__).resolve().parent
-SITE = "https://pokehunt-abhinav-kumar-singhs-projects.vercel.app"
+SITE = "https://pokehunt-anime-realm.vercel.app"
 
 
 def port_in_use(port):
@@ -37,6 +39,15 @@ def main():
                 with urlopen(SITE + "/api/public", timeout=10) as response:
                     if not json.load(response).get("event"):
                         raise ValueError("missing event data")
+            except URLError as error:
+                if isinstance(error.reason, ssl.SSLCertVerificationError):
+                    raise SystemExit(
+                        "The game and battle services are healthy on this Mac. "
+                        "This network presented an HTTPS certificate the launcher cannot verify. "
+                        "Try a personal hotspot or contact network IT about its trusted certificate. "
+                        "Public game status is unknown. " + SITE
+                    ) from error
+                raise SystemExit(f"Local services are healthy. Public event check failed: {error}") from error
             except (OSError, ValueError) as error:
                 raise SystemExit(f"Your Mac services are running, but the public event connection could not be verified ({error}). Check the hosting terminal and reconnect the tunnels.") from error
             print(f"Your Mac services are running and the public event API is responding. {SITE}")

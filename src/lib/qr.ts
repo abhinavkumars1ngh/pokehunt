@@ -9,8 +9,10 @@ export function parseEncounter(input: string, origin: string): string | null {
   try {
     const url = new URL(raw);
     const base = new URL(origin);
+    const legacyPrint = base.origin === "https://pokehunt-anime-realm.vercel.app" &&
+      url.origin === "https://pokehunt-abhinav-kumar-singhs-projects.vercel.app";
     if (
-      url.origin !== base.origin ||
+      (url.origin !== base.origin && !legacyPrint) ||
       url.username ||
       url.password ||
       url.search ||
