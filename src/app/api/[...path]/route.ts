@@ -642,7 +642,6 @@ async function handle(req: NextRequest) {
           .parse(body);
         const token = newToken();
         const encounter = await transaction(async (tx) => {
-          ensure(await tx.encounter.count({where:{eventId:"campus"}}) < 6, "Six stations already exist. Rotate an existing code to replace it.");
           const pool = await tx.eventPokemon.findUnique({
             where: {
               eventId_speciesId: {

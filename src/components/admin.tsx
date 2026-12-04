@@ -230,8 +230,8 @@ export function Admin() {
                       onChange={(e) => setExpiry(e.target.value)}
                     />
                   </label>
-                  <button disabled={busy || reason.length < 5 || data.encounters.length >= 6}>
-                    {data.encounters.length >= 6 ? "Six stations already issued" : "Generate random station code"}
+                  <button disabled={busy || reason.length < 5}>
+                    Generate random station code
                   </button>
                 </form>
                 <section className="panel">
