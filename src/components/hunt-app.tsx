@@ -174,7 +174,7 @@ export function HuntApp() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
   const [event, setEvent] = useState<Event | null>(null);
-  const [configured, setConfigured] = useState(false);
+  const [configured, setConfigured] = useState<boolean | null>(null);
   const [error, setError] = useState("");
   const [dark, setDark] = useState(false);
   const refresh = useCallback(async () => {
@@ -471,7 +471,7 @@ function Login({
   configured,
   callback,
 }: {
-  configured: boolean;
+  configured: boolean | null;
   callback: string;
 }) {
   const safe =
@@ -495,7 +495,7 @@ function Login({
       >
         Continue with Google <ArrowRight size={18} />
       </button>
-      {!configured && (
+      {configured === false && (
         <p className="notice">
           Google sign-in is awaiting the event organiser’s OAuth configuration.
           No account is created until verified sign-in is available.
@@ -515,7 +515,7 @@ function Home({
 }: {
   profile: Profile | null;
   event: Event | null;
-  configured: boolean;
+  configured: boolean | null;
 }) {
   return (
     <>
@@ -586,7 +586,7 @@ function Home({
           <div className="art-grass">⌁ ⌁ ⌁</div>
         </div>
       </section>
-      {!profile && !configured && (
+      {!profile && configured === false && (
         <div className="notice">
           The campus event is being set up. University sign-in will open once
           the organiser connects Google OAuth.
