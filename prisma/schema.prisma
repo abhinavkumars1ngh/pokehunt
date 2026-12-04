@@ -97,11 +97,11 @@ model Encounter {
 model Capture {
   id String @id @default(cuid())
   userId String
-  encounterId String
+  encounterId String?
   speciesId String
   createdAt DateTime @default(now())
   user User @relation(fields:[userId], references:[id])
-  encounter Encounter @relation(fields:[encounterId], references:[id])
+  encounter Encounter? @relation(fields:[encounterId], references:[id])
   species Species @relation(fields:[speciesId], references:[id])
   members TeamMember[]
   @@unique([userId,encounterId])

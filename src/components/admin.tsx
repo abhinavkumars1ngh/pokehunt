@@ -653,7 +653,7 @@ export function Admin() {
 }
 
 type PlayerTeam = {id:string;name:string;active:boolean;members:{captureId:string}[]};
-type TeamOptions = {teams:PlayerTeam[];captures:{id:string;species:{name:string}}[]};
+type TeamOptions = {pokedex:{id:string;name:string}[];teams:PlayerTeam[];captures:{id:string;species:{name:string}}[]};
 function PlayerTeams({player,reason}:{player:{id:string;name:string};reason:string}) {
   const path = "admin/users/"+player.id+"/teams";
   const [options,setOptions]=useState<TeamOptions|null>(null);
@@ -671,11 +671,11 @@ function PlayerTeams({player,reason}:{player:{id:string;name:string};reason:stri
     {options && <>
       <label>Team<select value={id} onChange={e=>select(options.teams.find(t=>t.id===e.target.value))}><option value="">New team</option>{options.teams.map(t=><option key={t.id} value={t.id}>{t.name}{t.active?" (active)":""}</option>)}</select></label>
       <label>Team name<input maxLength={32} value={name} onChange={e=>setName(e.target.value)}/></label>
-      {slots.map((value,i)=><div key={i}><label>Slot {i+1}<select value={value} onChange={e=>setSlots(slots.map((v,j)=>j===i?e.target.value:v))}><option value="">Choose Pokémon</option>{options.captures.map(c=><option key={c.id} value={c.id} disabled={c.id!==value && slots.includes(c.id)}>{c.species.name}</option>)}</select></label>
+      {slots.map((value,i)=><div key={i}><label>Slot {i+1}<select value={value} onChange={e=>setSlots(slots.map((v,j)=>j===i?e.target.value:v))}><option value="">Choose Pokémon</option><optgroup label="Player’s collection">{options.captures.map(c=><option key={c.id} value={c.id} disabled={c.id!==value && slots.includes(c.id)}>{c.species.name}</option>)}</optgroup><optgroup label="Event Pokédex">{options.pokedex.filter(s=>!options.captures.some(c=>c.species.name===s.name)).map(s=><option key={s.id} value={"dex:"+s.id} disabled={value!=="dex:"+s.id && slots.includes("dex:"+s.id)}>{s.name}</option>)}</optgroup></select></label>
         <button className="secondary" disabled={i===0} onClick={()=>{const next=[...slots];[next[i-1],next[i]]=[next[i],next[i-1]];setSlots(next)}}>Move up</button>
         <button className="secondary" onClick={()=>setSlots(slots.filter((_,j)=>j!==i))}>Remove slot</button></div>)}
-      {options.captures.length===0 && <p>This player needs to catch a Pokémon first.</p>}
-      <button className="secondary" disabled={slots.length>=Math.min(6,options.captures.length)||slots.includes("")} onClick={()=>setSlots([...slots,""])}>Add slot</button>
+      <p>Saving a Pokédex pick adds it to this player’s collection and awards the usual catch points.</p>
+      <button className="secondary" disabled={slots.length>=6||slots.includes("")} onClick={()=>setSlots([...slots,""])}>Add slot</button>
       <label><input type="checkbox" checked={activate} disabled={options.teams.some(t=>t.id===id && t.active)} onChange={e=>setActivate(e.target.checked)}/> Use as active team</label>
       <button disabled={!name.trim() || !slots.length || slots.includes("") || reason.trim().length<5} onClick={async()=>{
         setSaving(true);setMessage("");

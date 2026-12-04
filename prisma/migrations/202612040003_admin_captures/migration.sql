@@ -1,0 +1,1 @@
+ALTER TABLE "Capture" ALTER COLUMN "encounterId" DROP NOT NULL;

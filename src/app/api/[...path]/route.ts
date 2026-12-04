@@ -519,11 +519,12 @@ async function handle(req: NextRequest) {
       requireRole(user, "ADMIN");
       if (path.length === 4 && path[1] === "users" && path[3] === "teams" && method === "GET") {
         const userId = id.parse(path[2]);
-        const [captures, teams] = await Promise.all([
+        const [pool, captures, teams] = await Promise.all([
+          db.eventPokemon.findMany({where:{eventId:"campus"}, select:{species:{select:{id:true,name:true}}},orderBy:{species:{num:"asc"}}}),
           db.capture.findMany({where:{userId}, select:{id:true,species:{select:{name:true}}}, orderBy:{createdAt:"asc"}}),
           db.team.findMany({where:{userId}, select:{id:true,name:true,active:true,members:{select:{captureId:true},orderBy:{position:"asc"}}},orderBy:{createdAt:"asc"}})
         ]);
-        return json({captures, teams});
+        return json({captures, teams, pokedex:pool.map(p=>p.species)});
       }
       if (route === "admin/overview")
         return json({
@@ -617,10 +618,24 @@ async function handle(req: NextRequest) {
           await tx.$queryRaw`SELECT id FROM "User" WHERE id=${userId} FOR UPDATE`;
           const current = input.teamId ? await tx.team.findFirst({where:{id:input.teamId,userId}}) : null;
           ensure(!input.teamId || current, "Team not found for this player.",404);
-          const sets = await ownedSets(userId,input.captureIds,tx);
+          const captureIds: string[] = [];
+          for (const slot of input.captureIds) {
+            if (!slot.startsWith("dex:")) { captureIds.push(slot); continue; }
+            const speciesId = slot.slice(4);
+            const entry = await tx.eventPokemon.findUnique({where:{eventId_speciesId:{eventId:"campus",speciesId}},include:{event:{select:{capturePoints:true}}}});
+            ensure(entry,"Choose a Pokémon in the event Pokédex.");
+            let capture = await tx.capture.findFirst({where:{userId,speciesId},orderBy:{createdAt:"asc"}});
+            if (!capture) {
+              capture = await tx.capture.create({data:{userId,speciesId}});
+              await tx.points.create({data:{userId,source:"capture:"+capture.id,amount:entry.event.capturePoints}});
+              await audit(tx,"player.capture.grant",capture.id);
+            }
+            captureIds.push(capture.id);
+          }
+          const sets = await ownedSets(userId,captureIds,tx);
           const active = input.activate || !!current?.active || await tx.team.count({where:{userId}}) === 0;
           if (active) await tx.team.updateMany({where:{userId,active:true},data:{active:false}});
-          const data = {name:input.name,active,members:{create:input.captureIds.map((captureId,position)=>({captureId,position,set:asJson(sets[position])}))}};
+          const data = {name:input.name,active,members:{create:captureIds.map((captureId,position)=>({captureId,position,set:asJson(sets[position])}))}};
           if(current) await tx.teamMember.deleteMany({where:{teamId:current.id}});
           const team = current ? await tx.team.update({where:{id:current.id},data}) : await tx.team.create({data:{...data,userId}});
           await audit(tx,"player.team.save",team.id);
@@ -642,6 +657,7 @@ async function handle(req: NextRequest) {
           if (collection) {
             const captures = await tx.capture.findMany({where:{userId:playerId},select:{encounterId:true}});
             for (const capture of captures) {
+              if (!capture.encounterId) continue;
               await tx.encounter.updateMany({where:{id:capture.encounterId,claims:{gt:0}},data:{claims:{decrement:1}}});
             }
             await tx.capture.deleteMany({where:{userId:playerId}});
