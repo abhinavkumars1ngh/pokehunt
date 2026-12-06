@@ -48,8 +48,17 @@ import {
   precomputeEventLearnsets,
   recommendMoveset,
   toId,
+  validatePokemonMoveset,
   validateTeamWithRules,
 } from "@/lib/movesets";
+import {
+  allocatePokemonToLeader,
+  getLeaderDifficultyTeamsSummary,
+  resetGymDifficultyTeamMovesets,
+  revokeAdminAllocation,
+  saveGymDifficultyTeam,
+  updateGymDifficultyMemberMoveset,
+} from "@/lib/gym-teams";
 import { Dex } from "pokemon-showdown";
 import type { PokemonSet } from "pokemon-showdown/dist/sim/teams";
 export const runtime = "nodejs";
@@ -170,7 +179,7 @@ async function handle(req: NextRequest) {
       const [event, captures] = await Promise.all([
         db.event.findUnique({ where: { id: "campus" } }),
         db.capture.findMany({
-          where: { userId: user.id },
+          where: { userId: user.id, revokedAt: null },
           include: { species: true },
           orderBy: { createdAt: "desc" },
         }),
@@ -543,9 +552,61 @@ async function handle(req: NextRequest) {
       const gym = await db.gym.findUnique({ where: { leaderId: user.id } });
       ensure(gym, "No gym is assigned to your account.", 404);
       if (route === "gym-leader/dashboard") {
-        const event = await db.event.findUnique({ where: { id: "campus" } });
+        const [event, captures, poolEntries, battleHistory] = await Promise.all([
+          db.event.findUnique({ where: { id: "campus" } }),
+          db.capture.findMany({
+            where: { userId: user.id, revokedAt: null },
+            include: { species: true },
+            orderBy: { createdAt: "desc" },
+          }),
+          db.eventPokemon.findMany({
+            where: { eventId: "campus" },
+            select: { speciesId: true, gymCategory: true, rarity: true },
+          }),
+          db.battle.findMany({
+            where: { leaderId: user.id },
+            select: {
+              id: true,
+              status: true,
+              winnerId: true,
+              difficulty: true,
+              trainerId: true,
+              createdAt: true,
+              endedAt: true,
+            },
+            orderBy: { createdAt: "desc" },
+            take: 50,
+          }),
+        ]);
         const rules = extractEventRules(event);
-        precomputeEventLearnsets(gym.roster, rules);
+        const categoryBySpecies = new Map(
+          poolEntries.map((p) => [p.speciesId, p.gymCategory]),
+        );
+        precomputeEventLearnsets(
+          Array.from(new Set([...gym.roster, ...captures.map((c) => c.speciesId)])),
+          rules,
+        );
+        const difficultyTeams = await getLeaderDifficultyTeamsSummary(
+          gym.id,
+          user.id,
+          rules,
+        );
+        const collection = captures.map((c) => {
+          let effectiveMoves = c.moves;
+          if (!effectiveMoves.length) {
+            try {
+              effectiveMoves = recommendMoveset(c.speciesId, "balanced", rules).moves;
+            } catch {
+              effectiveMoves = [];
+            }
+          }
+          return {
+            ...c,
+            effectiveMoves,
+            gymCategory: categoryBySpecies.get(c.speciesId) || c.species.types[0] || "",
+            matchup: analyzePokemonMatchup(c.speciesId, rules.generation),
+          };
+        });
         const customMap = parseGymCustomMovesets(gym.customMovesets);
         const dex = Dex.forGen(rules.generation);
         const rosterDetails = gym.roster.map((spId) => {
@@ -574,14 +635,95 @@ async function handle(req: NextRequest) {
           entryCode: gymEntryCode(gym.id, user.id),
           gym,
           rules,
+          collection,
+          difficultyTeams,
           rosterDetails,
+          battleHistory,
           challenges: await db.challenge.findMany({
             where: { gymId: gym.id },
-            include: { battle: { select: { id: true, status: true } } },
+            include: { battle: { select: { id: true, status: true, difficulty: true } } },
             orderBy: { createdAt: "asc" },
             take: 100,
           }),
         });
+      }
+      if (route === "gym-leader/preferences" && method === "PATCH") {
+        const input = z
+          .object({ defaultDifficulty: z.enum(["EASY", "MEDIUM", "HARD"]) })
+          .strict()
+          .parse(body);
+        return json(
+          await db.gym.update({
+            where: { id: gym.id },
+            data: { defaultDifficulty: input.defaultDifficulty },
+            select: { id: true, defaultDifficulty: true },
+          }),
+        );
+      }
+      if (path[1] === "difficulty-teams" && path[2]) {
+        const difficulty = z
+          .enum(["EASY", "MEDIUM", "HARD"])
+          .parse(path[2].toUpperCase());
+        if (method === "PATCH" && path.length === 3) {
+          const input = z
+            .object({
+              members: z
+                .array(
+                  z.object({
+                    captureId: id,
+                    moves: z
+                      .array(z.string().trim().min(1).max(60))
+                      .min(1)
+                      .max(4)
+                      .optional(),
+                    ability: z.string().trim().max(40).nullable().optional(),
+                  }),
+                )
+                .max(6),
+              expectedVersion: z.number().int().min(0).optional(),
+            })
+            .strict()
+            .parse(body);
+          return json(
+            await saveGymDifficultyTeam(
+              user.id,
+              difficulty,
+              input.members,
+              input.expectedVersion,
+            ),
+          );
+        }
+        if (
+          method === "PATCH" &&
+          path[3] === "members" &&
+          path[4] &&
+          path[5] === "moveset"
+        ) {
+          const captureId = id.parse(path[4]);
+          const input = z
+            .object({
+              moves: z.array(z.string().trim().min(1).max(60)).min(1).max(4),
+              ability: z.string().trim().max(40).nullable().optional(),
+              expectedVersion: z.number().int().min(0).optional(),
+            })
+            .strict()
+            .parse(body);
+          return json(
+            await updateGymDifficultyMemberMoveset(
+              user.id,
+              difficulty,
+              captureId,
+              input.moves,
+              {
+                ability: input.ability,
+                expectedVersion: input.expectedVersion,
+              },
+            ),
+          );
+        }
+        if (method === "POST" && path[3] === "reset") {
+          return json(await resetGymDifficultyTeamMovesets(user.id, difficulty));
+        }
       }
       if (route === "gym-leader/availability" && method === "PATCH") {
         const updated = await db.gym.update({
@@ -690,14 +832,64 @@ async function handle(req: NextRequest) {
               tx,
             );
             const rules = extractEventRules(event);
-            const leaderSets = freshGym.team as unknown as PokemonSet[];
-            validateTeamWithRules(leaderSets, rules);
-            ensure(
-              leaderSets.every((s) =>
-                freshGym.roster.map(toId).includes(toId(s.species)),
-              ),
-              "Gym team is outside its approved roster.",
-            );
+            const requestedDifficulty = body?.difficulty
+              ? z.enum(["EASY", "MEDIUM", "HARD"]).parse(body.difficulty)
+              : null;
+            const chosenDifficulty =
+              requestedDifficulty ?? freshGym.defaultDifficulty ?? "MEDIUM";
+
+            const savedDifficultyTeam = await tx.gymTeam.findUnique({
+              where: {
+                gymId_difficulty: {
+                  gymId: freshGym.id,
+                  difficulty: chosenDifficulty,
+                },
+              },
+              include: {
+                members: {
+                  orderBy: { position: "asc" },
+                  include: { capture: true },
+                },
+              },
+            });
+
+            let leaderSets: PokemonSet[];
+            if (savedDifficultyTeam && savedDifficultyTeam.members.length > 0) {
+              ensure(
+                savedDifficultyTeam.members.every(
+                  (m) => m.capture.userId === user.id && m.capture.revokedAt === null,
+                ),
+                `Your ${chosenDifficulty} team contains unavailable or revoked Pokémon.`,
+                400,
+              );
+              leaderSets = savedDifficultyTeam.members.map((m) => {
+                const validated = validatePokemonMoveset(
+                  m.capture.speciesId,
+                  m.moves.length ? m.moves : m.capture.moves,
+                  rules,
+                  m.ability ?? m.capture.ability,
+                );
+                return validated.set;
+              });
+              validateTeamWithRules(leaderSets, rules);
+            } else {
+              // If the leader explicitly selected an unconfigured difficulty, block with a clear message
+              if (requestedDifficulty) {
+                ensure(
+                  false,
+                  `Your ${requestedDifficulty} team is not configured yet. Add at least ${rules.minTeam} Pokémon first.`,
+                  400,
+                );
+              }
+              leaderSets = freshGym.team as unknown as PokemonSet[];
+              validateTeamWithRules(leaderSets, rules);
+              ensure(
+                leaderSets.every((s) =>
+                  freshGym.roster.map(toId).includes(toId(s.species)),
+                ),
+                "Gym team is outside its approved roster.",
+              );
+            }
             await tx.challenge.update({
               where: { id: challenge.id },
               data: { status: "ACCEPTED" },
@@ -710,6 +902,7 @@ async function handle(req: NextRequest) {
                 leaderId: user.id,
                 trainerTeam: asJson(structuredClone(sets)),
                 leaderTeam: asJson(structuredClone(leaderSets)),
+                difficulty: chosenDifficulty,
                 battleFormat: rules.battleFormat,
                 rulesSnapshot: asJson(rules),
               },
@@ -725,6 +918,7 @@ async function handle(req: NextRequest) {
             id: true,
             status: true,
             winnerId: true,
+            difficulty: true,
             createdAt: true,
             gym: { select: { name: true } },
           },
@@ -773,6 +967,7 @@ async function handle(req: NextRequest) {
         return json({
           token,
           gymType: battle.gym.type,
+          difficulty: battle.difficulty,
           url: process.env.BATTLE_SERVICE_URL || "ws://localhost:3001",
           slot,
         });
@@ -780,6 +975,7 @@ async function handle(req: NextRequest) {
       return json({
         id: battle.id,
         gymType: battle.gym.type,
+        difficulty: battle.difficulty,
         status: battle.status,
         winnerId: battle.winnerId,
         createdAt: battle.createdAt,
@@ -814,6 +1010,49 @@ async function handle(req: NextRequest) {
     }
     if (path[0] === "admin") {
       requireRole(user, "ADMIN");
+      if (path[1] === "allocations" && path[2] && method === "GET") {
+        const leaderId = id.parse(path[2]);
+        const [catalog, captures, history] = await Promise.all([
+          db.eventPokemon.findMany({
+            where: { eventId: "campus" },
+            include: { species: true },
+            orderBy: { species: { num: "asc" } },
+          }),
+          db.capture.findMany({
+            where: { userId: leaderId },
+            include: { species: true },
+            orderBy: { createdAt: "desc" },
+          }),
+          db.pokemonAllocation.findMany({
+            where: { leaderId },
+            orderBy: { createdAt: "desc" },
+            take: 100,
+          }),
+        ]);
+        return json({ catalog, captures, history });
+      }
+      if (route === "admin/allocations" && method === "POST") {
+        const input = z
+          .object({
+            leaderId: id,
+            speciesIds: z.array(id).min(1).max(50),
+            operationId: z.string().trim().min(4).max(128).optional(),
+            reason: z.string().trim().min(5).max(300),
+          })
+          .parse(body);
+        const opId = input.operationId || idempotencyKey || undefined;
+        return json(
+          await allocatePokemonToLeader(user.id, input.leaderId, input.speciesIds, {
+            operationId: opId,
+            reason: input.reason,
+          }),
+        );
+      }
+      if (path[1] === "allocations" && path[2] && method === "DELETE") {
+        const captureId = id.parse(path[2]);
+        const reason = z.string().trim().min(5).max(300).parse(body.reason);
+        return json(await revokeAdminAllocation(user.id, captureId, reason));
+      }
       if (route === "admin/metrics" && method === "GET") {
         const [pool, activeBattles, queuedBattles] = await Promise.all([
           getDbPoolHealth(),

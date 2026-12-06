@@ -148,7 +148,7 @@ export function Admin() {
         <p>Manage encounters, event phases, people and gyms.</p>
       </div>
       <div className="filters">
-        {["encounters", "event", "people", "gyms", "monitor", "audit"].map(
+        {["encounters", "event", "people", "gyms", "allocations", "monitor", "audit"].map(
           (t) => (
             <button
               className={tab === t ? "" : "secondary"}
@@ -872,6 +872,14 @@ export function Admin() {
               ))}
             </form>
           )}
+          {tab === "allocations" && (
+            <LeaderAllocations
+              leaders={data.users.filter(
+                (u) => ["GYM_LEADER", "ADMIN"].includes(u.role) && !u.disabled,
+              )}
+              reason={reason}
+            />
+          )}
           {tab === "monitor" && (
             <section className="panel">
               <h2>Battle monitor</h2>
@@ -953,4 +961,320 @@ function PlayerTeams({player,reason}:{player:{id:string;name:string};reason:stri
     </>}
     <p role="status">{message || (!options?"Loading teams…":"")}</p>
   </fieldset>;
+}
+
+
+type AllocationData = {
+  catalog: {
+    speciesId: string;
+    gymCategory: string;
+    rarity: string;
+    species: {
+      id: string;
+      num: number;
+      name: string;
+      types: string[];
+      gen: number;
+    };
+  }[];
+  captures: {
+    id: string;
+    speciesId: string;
+    source: string;
+    revokedAt: string | null;
+    createdAt: string;
+    species: { id: string; name: string; types: string[] };
+  }[];
+  history: {
+    id: string;
+    operationId: string;
+    speciesId: string;
+    action: string;
+    reason: string;
+    createdAt: string;
+  }[];
+};
+
+function LeaderAllocations({
+  leaders,
+  reason,
+}: {
+  leaders: { id: string; name: string; email: string }[];
+  reason: string;
+}) {
+  const [leaderId, setLeaderId] = useState(leaders[0]?.id || "");
+  const [data, setData] = useState<AllocationData | null>(null);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+  const [catFilter, setCatFilter] = useState("");
+  const [typeFilter, setTypeFilter] = useState("");
+  const [genFilter, setGenFilter] = useState("");
+  const [rarityFilter, setRarityFilter] = useState("");
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = async (id: string) => {
+    if (!id) return;
+    setData(await api<AllocationData>(`admin/allocations/${id}`));
+  };
+
+  useEffect(() => {
+    if (leaderId) {
+      void load(leaderId).catch((e) => setStatus((e as Error).message));
+    }
+  }, [leaderId]);
+
+  const filtered = (data?.catalog || []).filter((entry) => {
+    if (
+      query &&
+      !entry.species.name.toLowerCase().includes(query.trim().toLowerCase())
+    )
+      return false;
+    if (catFilter && entry.gymCategory !== catFilter) return false;
+    if (typeFilter && !entry.species.types.includes(typeFilter)) return false;
+    if (genFilter && entry.species.gen !== Number(genFilter)) return false;
+    if (rarityFilter && entry.rarity !== rarityFilter) return false;
+    return true;
+  });
+
+  const activeCaptures = (data?.captures || []).filter((c) => !c.revokedAt);
+
+  async function allocate() {
+    if (!leaderId || !selected.length || reason.trim().length < 5) return;
+    setBusy(true);
+    setStatus("");
+    try {
+      const opId = `alloc-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const res = await api<{ createdCount: number }>(
+        "admin/allocations",
+        "POST",
+        {
+          leaderId,
+          speciesIds: selected,
+          operationId: opId,
+          reason,
+        },
+      );
+      setSelected([]);
+      await load(leaderId);
+      setStatus(`Allocated ${res.createdCount} Pokémon to gym leader.`);
+    } catch (e) {
+      setStatus((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revoke(captureId: string) {
+    if (reason.trim().length < 5) return;
+    setBusy(true);
+    setStatus("");
+    try {
+      await api(`admin/allocations/${captureId}`, "DELETE", { reason });
+      await load(leaderId);
+      setStatus("Allocation revoked.");
+    } catch (e) {
+      setStatus((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel">
+      <h2>Gym leader Pokémon allocations</h2>
+      <p className="fine">
+        Allocate persistent owned Pokémon from the 150-species catalog directly
+        to a gym leader&apos;s collection for their Easy, Medium, and Hard teams.
+      </p>
+      <label>
+        Select gym leader
+        <select
+          value={leaderId}
+          onChange={(e) => {
+            setLeaderId(e.target.value);
+            setSelected([]);
+          }}
+        >
+          <option value="">Choose a gym leader</option>
+          {leaders.map((l) => (
+            <option key={l.id} value={l.id}>
+              {l.name} ({l.email})
+            </option>
+          ))}
+        </select>
+      </label>
+      {status && <p role="status">{status}</p>}
+
+      {data && (
+        <>
+          <h3>Current collection ({activeCaptures.length} Pokémon)</h3>
+          <div className="capture-grid">
+            {activeCaptures.map((c) => (
+              <div className="panel capture-card" key={c.id}>
+                <div className="actions">
+                  <img
+                    src={`/sprites/${c.speciesId}.png`}
+                    alt={c.species.name}
+                    width={40}
+                    height={40}
+                    loading="lazy"
+                    style={{ imageRendering: "pixelated" }}
+                  />
+                  <div>
+                    <strong>{c.species.name}</strong>
+                    <div className="fine">
+                      {c.species.types.join(" / ")} ·{" "}
+                      {c.source === "ADMIN_ALLOCATION"
+                        ? "Admin allocated"
+                        : "QR capture"}
+                    </div>
+                  </div>
+                </div>
+                {c.source === "ADMIN_ALLOCATION" && (
+                  <button
+                    type="button"
+                    className="quiet"
+                    disabled={busy || reason.trim().length < 5}
+                    onClick={() => void revoke(c.id)}
+                  >
+                    Revoke allocation
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <h3>Browse 150-Pokémon catalog ({filtered.length} shown)</h3>
+          <div className="filters">
+            <input
+              aria-label="Search catalog Pokémon"
+              placeholder="Search by name…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <select
+              aria-label="Filter by gym category"
+              value={catFilter}
+              onChange={(e) => setCatFilter(e.target.value)}
+            >
+              <option value="">All gym categories</option>
+              {Array.from(new Set(data.catalog.map((c) => c.gymCategory)))
+                .filter(Boolean)
+                .sort()
+                .map((cat) => (
+                  <option key={cat}>{cat}</option>
+                ))}
+            </select>
+            <select
+              aria-label="Filter by official type"
+              value={typeFilter}
+              onChange={(e) => setTypeFilter(e.target.value)}
+            >
+              <option value="">All official types</option>
+              {Array.from(new Set(data.catalog.flatMap((c) => c.species.types)))
+                .sort()
+                .map((t) => (
+                  <option key={t}>{t}</option>
+                ))}
+            </select>
+            <select
+              aria-label="Filter by generation"
+              value={genFilter}
+              onChange={(e) => setGenFilter(e.target.value)}
+            >
+              <option value="">All gens</option>
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((g) => (
+                <option key={g} value={g}>
+                  Gen {g}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by rarity"
+              value={rarityFilter}
+              onChange={(e) => setRarityFilter(e.target.value)}
+            >
+              <option value="">All rarities</option>
+              <option value="COMMON">COMMON</option>
+              <option value="RARE">RARE</option>
+            </select>
+          </div>
+          <div className="actions">
+            <button
+              type="button"
+              disabled={busy || !selected.length || reason.trim().length < 5}
+              onClick={() => void allocate()}
+            >
+              Allocate {selected.length} selected Pokémon
+            </button>
+            {selected.length > 0 && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setSelected([])}
+              >
+                Clear selection
+              </button>
+            )}
+          </div>
+          <div className="learnset-list">
+            {filtered.map((entry) => {
+              const checked = selected.includes(entry.speciesId);
+              return (
+                <label className="learnset-row" key={entry.speciesId}>
+                  <div className="actions">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) =>
+                        setSelected(
+                          e.target.checked
+                            ? [...selected, entry.speciesId]
+                            : selected.filter((x) => x !== entry.speciesId),
+                        )
+                      }
+                    />
+                    <img
+                      src={`/sprites/${entry.speciesId}.png`}
+                      alt={entry.species.name}
+                      width={36}
+                      height={36}
+                      loading="lazy"
+                      style={{ imageRendering: "pixelated" }}
+                    />
+                    <div>
+                      <strong>
+                        #{entry.species.num} {entry.species.name}
+                      </strong>
+                      <div className="fine">
+                        Category: {entry.gymCategory} · Types:{" "}
+                        {entry.species.types.join(" / ")} · Gen{" "}
+                        {entry.species.gen} · {entry.rarity}
+                      </div>
+                    </div>
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+
+          <h3>Allocation history</h3>
+          {data.history.map((h) => (
+            <div className="list-row" key={h.id}>
+              <strong>
+                {h.action} · {h.speciesId}
+              </strong>
+              <span>{h.reason}</span>
+              <small>
+                {new Date(h.createdAt).toLocaleString("en-IN", {
+                  timeZone: "Asia/Kolkata",
+                })}
+              </small>
+            </div>
+          ))}
+        </>
+      )}
+    </section>
+  );
 }

@@ -65,7 +65,7 @@ export async function ownedSets(
     "A capture cannot occupy two team slots.",
   );
   const captures = await tx.capture.findMany({
-    where: { id: { in: captureIds }, userId },
+    where: { id: { in: captureIds }, userId, revokedAt: null },
   });
   ensure(
     captures.length === captureIds.length,
@@ -101,7 +101,7 @@ export async function updateCaptureMoveset(
         where: { id: captureId },
         include: { species: true },
       });
-      ensure(capture, "Pokémon not found.", 404);
+      ensure(capture && !capture.revokedAt, "Pokémon not found.", 404);
       ensure(
         capture.userId === userId,
         "You cannot modify another trainer's Pokémon.",

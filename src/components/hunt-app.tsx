@@ -24,6 +24,7 @@ import {
 import { Scanner } from "./scanner";
 import { BattleArena } from "./battle-arena";
 import { Admin } from "./admin";
+import { LeaderDashboard } from "./leader-dashboard";
 import {
   MovesetEditor,
   type EventRulesSummary,
@@ -423,7 +424,7 @@ export function HuntApp() {
             )
           ) : path === "/leader" ? (
             ["ADMIN", "GYM_LEADER"].includes(profile?.user.role || "") ? (
-              <Leader />
+              <LeaderDashboard />
             ) : (
               <p role="alert">Gym Leader access required.</p>
             )

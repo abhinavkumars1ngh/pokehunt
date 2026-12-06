@@ -17,6 +17,15 @@ enum Phase {
   FINALS
   COMPLETED
 }
+enum AcquisitionSource {
+  QR_CAPTURE
+  ADMIN_ALLOCATION
+}
+enum GymDifficulty {
+  EASY
+  MEDIUM
+  HARD
+}
 model User {
   id String @id @default(cuid())
   googleSub String @unique
@@ -83,9 +92,11 @@ model EventPokemon {
   eventId String
   speciesId String
   rarity String @default("COMMON")
+  gymCategory String @default("")
   event Event @relation(fields:[eventId], references:[id])
   species Species @relation(fields:[speciesId], references:[id])
   @@unique([eventId,speciesId])
+  @@index([eventId,gymCategory])
 }
 model Encounter {
   randomPool Boolean @default(false)
@@ -111,6 +122,10 @@ model Capture {
   userId String
   encounterId String?
   speciesId String
+  source AcquisitionSource @default(QR_CAPTURE)
+  allocatedBy String?
+  allocationId String?
+  revokedAt DateTime?
   moves String[] @default([])
   ability String?
   movesetVersion Int @default(0)
@@ -120,9 +135,24 @@ model Capture {
   encounter Encounter? @relation(fields:[encounterId], references:[id])
   species Species @relation(fields:[speciesId], references:[id])
   members TeamMember[]
+  gymMembers GymTeamMember[]
   @@unique([userId,encounterId])
+  @@unique([userId,speciesId,allocationId])
   @@index([userId,createdAt])
   @@index([userId,speciesId])
+}
+model PokemonAllocation {
+  id String @id @default(cuid())
+  operationId String
+  adminId String
+  leaderId String
+  speciesId String
+  captureId String?
+  action String @default("GRANT")
+  reason String @default("")
+  createdAt DateTime @default(now())
+  @@unique([operationId,leaderId,speciesId,action])
+  @@index([leaderId,createdAt])
 }
 model Team {
   id String @id @default(cuid())
@@ -159,11 +189,39 @@ model Gym {
   team Json
   customMovesets Json @default("{}")
   teamVersion Int @default(0)
+  defaultDifficulty GymDifficulty @default(MEDIUM)
   reward Int @default(100)
   cooldownMinutes Int @default(10)
   challenges Challenge[]
   battles Battle[]
   badges UserBadge[]
+  difficultyTeams GymTeam[]
+}
+model GymTeam {
+  id String @id @default(cuid())
+  gymId String
+  leaderId String
+  difficulty GymDifficulty
+  version Int @default(0)
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+  gym Gym @relation(fields:[gymId], references:[id], onDelete:Cascade)
+  members GymTeamMember[]
+  @@unique([gymId,difficulty])
+  @@index([leaderId,difficulty])
+}
+model GymTeamMember {
+  id String @id @default(cuid())
+  gymTeamId String
+  captureId String
+  position Int
+  moves String[] @default([])
+  ability String?
+  set Json
+  gymTeam GymTeam @relation(fields:[gymTeamId], references:[id], onDelete:Cascade)
+  capture Capture @relation(fields:[captureId], references:[id])
+  @@unique([gymTeamId,position])
+  @@unique([gymTeamId,captureId])
 }
 model Challenge {
   id String @id @default(cuid())
@@ -184,6 +242,7 @@ model Battle {
   leaderId String
   trainerTeam Json
   leaderTeam Json
+  difficulty GymDifficulty?
   battleFormat String @default("gen9ou")
   rulesSnapshot Json?
   simulatorVersion String @default("pokemon-showdown@0.11.11")

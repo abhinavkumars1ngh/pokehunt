@@ -56,6 +56,7 @@ type Request = {
 };
 export function BattleArena({ id }: { id: string }) {
   const [gymType, setGymType] = useState("");
+  const [difficulty, setDifficulty] = useState<string | null>(null);
   const ws = useRef<WebSocket | null>(null);
   const [connection, setConnection] = useState("Connecting");
   const [error, setError] = useState("");
@@ -147,6 +148,7 @@ export function BattleArena({ id }: { id: string }) {
             ["FINISHED", "CANCELLED"].includes(status.status)
           ) {
             void resolveScenery(status.gymType).catch(()=>{});
+            if (status.difficulty) setDifficulty(status.difficulty);
             const historyResponse = await fetch(`/api/battles/${id}/events`);
             if (historyResponse.ok)
               for (const event of await historyResponse.json()) consume(event);
@@ -159,6 +161,7 @@ export function BattleArena({ id }: { id: string }) {
         }
         if (disposed) return;
         void resolveScenery(auth.gymType).catch(()=>{});
+        if (auth.difficulty) setDifficulty(auth.difficulty);
         const socket = new WebSocket(auth.url);
         ws.current = socket;
         socket.onopen = () => {
@@ -236,7 +239,9 @@ export function BattleArena({ id }: { id: string }) {
     <>
       <div className="section-head">
         <div>
-          <span className="eyebrow">OFFICIAL GYM BATTLE</span>
+          <span className="eyebrow">
+            OFFICIAL GYM BATTLE{difficulty ? ` · ${difficulty} DIFFICULTY` : ""}
+          </span>
           <h1>Battle arena</h1>
         </div>
         <span className="pill">

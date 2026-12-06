@@ -5,6 +5,7 @@ import { beforeAll, afterAll, describe, it, expect } from "vitest";
 import { PNG } from "pngjs";
 import { BattleStream, Dex, getPlayerStreams, Teams } from "pokemon-showdown";
 import pool from "../src/lib/event-species.json";
+import gymCategories from "../src/lib/gym-categories.json";
 import gymEligible from "../src/lib/gym-eligible-species.json";
 import { db } from "../src/lib/db";
 import { claim, updateCaptureMoveset, ownedSets } from "../src/lib/game";
@@ -71,18 +72,33 @@ afterAll(async () => {
 });
 
 describe("Pokémon catalog expansion, sprite integrity, and 18-type coverage", () => {
-  it("preserves all 62 original Pokémon and adds 18 distinct new species (80 total, zero duplicates)", async () => {
-    expect(pool.length).toBe(80);
-    expect(new Set(pool).size).toBe(80);
+  it("preserves all 62 original Pokémon and expands to exactly 150 unique species with exact 12x8 + 6x9 exclusive gym categories", async () => {
+    expect(pool.length).toBe(150);
+    expect(new Set(pool).size).toBe(150);
     for (const id of ORIGINAL_62) expect(pool).toContain(id);
     for (const id of NEW_18) expect(pool).toContain(id);
 
+    const catMap = gymCategories as Record<string, string>;
+    expect(Object.keys(catMap).length).toBe(150);
+    const catCounts: Record<string, number> = {};
+    for (const id of pool) {
+      const cat = catMap[id];
+      expect(ALL_18_TYPES).toContain(cat);
+      // Official battle typing must include the assigned exclusive category (never artificially stripped)
+      const sp = Dex.forGen(9).species.get(id);
+      expect(sp.types).toContain(cat);
+      catCounts[cat] = (catCounts[cat] || 0) + 1;
+    }
+    const vals = Object.values(catCounts);
+    expect(vals.filter((v) => v === 8).length).toBe(12);
+    expect(vals.filter((v) => v === 9).length).toBe(6);
+
     const dbPool = await db.eventPokemon.findMany({
       where: { eventId: "campus" },
-      select: { speciesId: true },
+      select: { speciesId: true, gymCategory: true },
     });
     const dbIds = new Set(dbPool.map((p) => p.speciesId));
-    expect(dbPool.length).toBeGreaterThanOrEqual(80);
+    expect(dbPool.length).toBeGreaterThanOrEqual(150);
     for (const id of pool) expect(dbIds.has(id)).toBe(true);
   });
 

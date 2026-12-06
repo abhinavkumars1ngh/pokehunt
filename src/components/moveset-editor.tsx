@@ -113,6 +113,8 @@ type Props = {
   initialMoves?: string[];
   initialAbility?: string | null;
   expectedVersion?: number;
+  customSaveEndpoint?: string;
+  titleOverride?: string;
   onSaved: () => Promise<void> | void;
   onClose: () => void;
 };
@@ -125,6 +127,8 @@ export function MovesetEditor({
   initialMoves,
   initialAbility,
   expectedVersion,
+  customSaveEndpoint,
+  titleOverride,
   onSaved,
   onClose,
 }: Props) {
@@ -328,9 +332,10 @@ export function MovesetEditor({
     setStatus("");
     try {
       const endpoint =
-        mode === "trainer" && captureId
+        customSaveEndpoint ||
+        (mode === "trainer" && captureId
           ? `captures/${captureId}/moveset`
-          : `gym-leader/pokemon/${speciesId}/moveset`;
+          : `gym-leader/pokemon/${speciesId}/moveset`);
       const payload: Record<string, unknown> = {
         moves,
         ability: ability || null,
@@ -339,9 +344,11 @@ export function MovesetEditor({
       const res = await fetchJson<{
         capture?: { movesetVersion: number };
         gym?: { teamVersion: number };
+        teamVersion?: number;
       }>(endpoint, "PATCH", payload);
       if (res.capture?.movesetVersion !== undefined) setVersion(res.capture.movesetVersion);
       if (res.gym?.teamVersion !== undefined) setVersion(res.gym.teamVersion);
+      if (res.teamVersion !== undefined) setVersion(res.teamVersion);
       setStatus("Moveset validated and saved.");
       await onSaved();
     } catch (e) {
@@ -356,7 +363,10 @@ export function MovesetEditor({
       <div className="section-head">
         <div>
           <span className="eyebrow">
-            {mode === "gym-leader" ? "GYM LEADER MOVESET EDITOR" : "POKÉMON MOVESET EDITOR"}
+            {titleOverride ||
+              (mode === "gym-leader"
+                ? "GYM LEADER MOVESET EDITOR"
+                : "POKÉMON MOVESET EDITOR")}
           </span>
           <h2>{speciesName}</h2>
           {rules && (
