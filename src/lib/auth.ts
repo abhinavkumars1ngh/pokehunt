@@ -92,15 +92,50 @@ export function sameOrigin(req: NextRequest) {
     415,
   );
 }
+const memoryBuckets = new Map<string, { count: number; resetAt: number }>();
+
+/**
+ * Fast per-instance sliding-window limiter for high-frequency read routes,
+ * avoiding a PostgreSQL write transaction on every GET request.
+ */
+export function memoryRateLimit(key: string, max = 180, windowMs = 60000) {
+  const now = Date.now();
+  if (memoryBuckets.size > 5000) {
+    for (const [k, v] of memoryBuckets) {
+      if (v.resetAt <= now) memoryBuckets.delete(k);
+    }
+  }
+  let bucket = memoryBuckets.get(key);
+  if (!bucket || bucket.resetAt <= now) {
+    bucket = { count: 0, resetAt: now + windowMs };
+    memoryBuckets.set(key, bucket);
+  }
+  bucket.count += 1;
+  const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+  ensure(
+    bucket.count <= max,
+    "Too many requests. Try again shortly.",
+    429,
+    { "Retry-After": String(retryAfter) },
+  );
+}
+
 export async function rateLimit(key: string, max = 60) {
   const now = new Date();
+  const minute = Math.floor(now.getTime() / 60000);
   const bucket = await db.rateBucket.upsert({
-    where: { key: `${key}:${Math.floor(now.getTime() / 60000)}` },
+    where: { key: `${key}:${minute}` },
     create: {
-      key: `${key}:${Math.floor(now.getTime() / 60000)}`,
+      key: `${key}:${minute}`,
       expiresAt: new Date(now.getTime() + 120000),
     },
     update: { count: { increment: 1 } },
   });
-  ensure(bucket.count <= max, "Too many requests. Try again in a minute.", 429);
+  const retryAfter = Math.max(1, 60 - Math.floor((now.getTime() % 60000) / 1000));
+  ensure(
+    bucket.count <= max,
+    "Too many requests. Try again in a minute.",
+    429,
+    { "Retry-After": String(retryAfter) },
+  );
 }

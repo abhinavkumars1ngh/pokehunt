@@ -3,7 +3,7 @@ generator client {
 }
 datasource db {
   provider = "postgresql"
-  url = env("DATABASE_URL")
+  url      = env("DATABASE_URL")
 }
 enum Role {
   TRAINER
@@ -122,15 +122,18 @@ model Capture {
   members TeamMember[]
   @@unique([userId,encounterId])
   @@index([userId,createdAt])
+  @@index([userId,speciesId])
 }
 model Team {
   id String @id @default(cuid())
   userId String
   name String
   active Boolean @default(false)
+  version Int @default(0)
   createdAt DateTime @default(now())
   user User @relation(fields:[userId], references:[id])
   members TeamMember[]
+  @@index([userId,active])
 }
 model TeamMember {
   id String @id @default(cuid())
@@ -171,6 +174,7 @@ model Challenge {
   gym Gym @relation(fields:[gymId],references:[id])
   battle Battle?
   @@index([trainerId,gymId,status])
+  @@index([gymId,status,createdAt])
 }
 model Battle {
   id String @id @default(cuid())
@@ -182,6 +186,12 @@ model Battle {
   leaderTeam Json
   battleFormat String @default("gen9ou")
   rulesSnapshot Json?
+  simulatorVersion String @default("pokemon-showdown@0.11.11")
+  prngSeed Int[] @default([])
+  inputLog String[] @default([])
+  stateRevision Int @default(0)
+  turn Int @default(0)
+  fencingToken Int @default(0)
   status String @default("QUEUED")
   winnerId String?
   createdAt DateTime @default(now())
@@ -191,16 +201,33 @@ model Battle {
   challenge Challenge @relation(fields:[challengeId],references:[id])
   gym Gym @relation(fields:[gymId],references:[id])
   logs BattleEvent[]
+  actions BattleAction[]
   @@index([status])
+  @@index([trainerId,status])
+  @@index([leaderId,status])
+}
+model BattleAction {
+  id Int @id @default(autoincrement())
+  battleId String
+  slot String
+  rqid Int
+  choice String
+  userId String
+  createdAt DateTime @default(now())
+  battle Battle @relation(fields:[battleId],references:[id],onDelete:Cascade)
+  @@unique([battleId,slot,rqid])
+  @@index([battleId,id])
 }
 model BattleEvent {
   id Int @id @default(autoincrement())
   battleId String
   slot String
+  seq Int @default(0)
   data String
   createdAt DateTime @default(now())
   battle Battle @relation(fields:[battleId],references:[id])
   @@index([battleId,slot,id])
+  @@index([battleId,slot,seq])
 }
 model UserBadge {
   id String @id @default(cuid())
@@ -233,4 +260,18 @@ model RateBucket {
   key String @id
   count Int @default(1)
   expiresAt DateTime
+  @@index([expiresAt])
+}
+model IdempotencyRecord {
+  id String @id @default(cuid())
+  userId String
+  operation String
+  key String
+  requestHash String
+  statusCode Int @default(200)
+  response Json
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  @@unique([userId,operation,key])
+  @@index([expiresAt])
 }

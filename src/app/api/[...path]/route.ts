@@ -4,8 +4,23 @@ import { Prisma } from "@prisma/client";
 import { SignJWT } from "jose";
 import QRCode from "qrcode";
 import { PDFDocument, StandardFonts } from "pdf-lib";
-import { db, ensure, AppError, transaction, log } from "@/lib/db";
-import { currentUser, requireRole, sameOrigin, rateLimit } from "@/lib/auth";
+import {
+  db,
+  ensure,
+  AppError,
+  transaction,
+  log,
+  withIdempotency,
+  getDbPoolHealth,
+} from "@/lib/db";
+import {
+  currentUser,
+  requireRole,
+  sameOrigin,
+  rateLimit,
+  memoryRateLimit,
+} from "@/lib/auth";
+import { metrics, sharedCache } from "@/lib/metrics";
 import { gymEntryCode, newToken, hashToken, tokenSchema } from "@/lib/security";
 import {
   gymBattlesOpen,
@@ -28,6 +43,7 @@ import {
   SUPPORTED_FORMATS,
   analyzePokemonMatchup,
   extractEventRules,
+  getLearnsetCacheSize,
   getLegalLearnset,
   precomputeEventLearnsets,
   recommendMoveset,
@@ -39,24 +55,50 @@ import type { PokemonSet } from "pokemon-showdown/dist/sim/teams";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 const id = z.string().min(1).max(100);
-const json = (data: unknown, status = 200) =>
-  NextResponse.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const asJson = (data: unknown) => data as Prisma.InputJsonValue;
 async function handle(req: NextRequest) {
+  const startedAt = performance.now();
+  const requestId = req.headers.get("x-request-id") || crypto.randomUUID();
+  const idempotencyKey = req.headers.get("idempotency-key");
   const path = req.nextUrl.pathname.replace(/^\/api\//, "").split("/");
   const route = path.join("/");
   const method = req.method;
+  const json = (
+    data: unknown,
+    status = 200,
+    extraHeaders?: Record<string, string>,
+  ) => {
+    metrics.recordRequest(
+      `${method} /${path[0] || ""}`,
+      status,
+      performance.now() - startedAt,
+    );
+    return NextResponse.json(data, {
+      status,
+      headers: {
+        "Cache-Control": "no-store",
+        "X-Request-Id": requestId,
+        ...extraHeaders,
+      },
+    });
+  };
   try {
     if (route === "health") {
       await db.$queryRaw`SELECT 1`;
       return json({ ok: true });
     }
     if (route === "public") {
-      const event = await db.event.findUnique({ where: { id: "campus" } });
+      const event = await sharedCache.getOrLoad("event:public", 5000, () =>
+        db.event.findUnique({ where: { id: "campus" } }),
+      );
       return json({ event, googleConfigured: !!process.env.GOOGLE_CLIENT_ID });
     }
     const user = await currentUser(req);
-    await rateLimit(user.id, 120);
+    if (method === "GET") {
+      memoryRateLimit(`get:${user.id}`, 240);
+    } else {
+      await rateLimit(user.id, 120);
+    }
     if (method !== "GET") {
       sameOrigin(req);
       ensure(
@@ -116,11 +158,13 @@ async function handle(req: NextRequest) {
       });
     if (route === "pokedex")
       return json(
-        await db.eventPokemon.findMany({
-          where: { eventId: "campus" },
-          include: { species: true },
-          orderBy: { species: { num: "asc" } },
-        }),
+        await sharedCache.getOrLoad("pokedex:campus", 30000, () =>
+          db.eventPokemon.findMany({
+            where: { eventId: "campus" },
+            include: { species: true },
+            orderBy: { species: { num: "asc" } },
+          }),
+        ),
       );
     if (route === "collection") {
       const [event, captures] = await Promise.all([
@@ -155,7 +199,9 @@ async function handle(req: NextRequest) {
       );
     }
     if (route === "rules" && method === "GET") {
-      const event = await db.event.findUnique({ where: { id: "campus" } });
+      const event = await sharedCache.getOrLoad("event:public", 5000, () =>
+        db.event.findUnique({ where: { id: "campus" } }),
+      );
       return json({
         rules: extractEventRules(event),
         supportedFormats: SUPPORTED_FORMATS,
@@ -246,16 +292,23 @@ async function handle(req: NextRequest) {
           })
           .strict()
           .parse(body);
-        const result = await updateCaptureMoveset(
+        const { data, replayed } = await withIdempotency(
           user.id,
-          captureId,
-          input.moves,
-          {
-            ability: input.ability,
-            expectedVersion: input.expectedVersion,
-          },
+          `capture.moveset:${captureId}`,
+          idempotencyKey,
+          input,
+          () =>
+            updateCaptureMoveset(user.id, captureId, input.moves, {
+              ability: input.ability,
+              expectedVersion: input.expectedVersion,
+            }),
         );
-        return json(result);
+        if (replayed) metrics.recordIdempotentReplay();
+        return json(
+          data,
+          200,
+          replayed ? { "X-Idempotent-Replay": "true" } : undefined,
+        );
       }
       if (method === "POST" && path[3] === "reset") {
         const input = z
@@ -291,7 +344,21 @@ async function handle(req: NextRequest) {
     }
     if (route === "captures/claim" && method === "POST") {
       await rateLimit(`claim:${user.id}`, 20);
-      return json(await claim(user.id, tokenSchema.parse(body.token)));
+      const token = tokenSchema.parse(body.token);
+      const { data, replayed } = await withIdempotency(
+        user.id,
+        "captures.claim",
+        idempotencyKey,
+        { token },
+        () => claim(user.id, token),
+      );
+      if (replayed) metrics.recordIdempotentReplay();
+      sharedCache.invalidate("leaderboard:");
+      return json(
+        data,
+        200,
+        replayed ? { "X-Idempotent-Replay": "true" } : undefined,
+      );
     }
     if (route === "teams" && method === "GET")
       return json(
@@ -389,19 +456,21 @@ async function handle(req: NextRequest) {
     }
     if (route === "gyms")
       return json(
-        await db.gym.findMany({
-          where: {deletedAt:null},
-          select: {
-            id: true,
-            name: true,
-            type: true,
-            description: true,
-            badgeName: true,
-            available: true,
-            reward: true,
-            cooldownMinutes: true,
-          },
-        }),
+        await sharedCache.getOrLoad("gyms:list", 5000, () =>
+          db.gym.findMany({
+            where: { deletedAt: null },
+            select: {
+              id: true,
+              name: true,
+              type: true,
+              description: true,
+              badgeName: true,
+              available: true,
+              reward: true,
+              cooldownMinutes: true,
+            },
+          }),
+        ),
       );
     if (path[0] === "gyms" && path[2] === "challenge" && method === "POST") {
       await rateLimit(`gym-code:${user.id}`, 8);
@@ -514,13 +583,14 @@ async function handle(req: NextRequest) {
           }),
         });
       }
-      if (route === "gym-leader/availability" && method === "PATCH")
-        return json(
-          await db.gym.update({
-            where: { id: gym.id },
-            data: { available: z.boolean().parse(body.available) },
-          }),
-        );
+      if (route === "gym-leader/availability" && method === "PATCH") {
+        const updated = await db.gym.update({
+          where: { id: gym.id },
+          data: { available: z.boolean().parse(body.available) },
+        });
+        sharedCache.invalidate("gyms:");
+        return json(updated);
+      }
       if (route === "gym-leader/team" && method === "PATCH") {
         const input = z
           .object({
@@ -716,32 +786,50 @@ async function handle(req: NextRequest) {
       });
     }
     if (route === "leaderboard") {
-      const rows = await db.points.groupBy({
-        by: ["userId"],
-        _sum: { amount: true },
-        orderBy: { _sum: { amount: "desc" } },
-        take: 100,
-      });
-      const users = await db.user.findMany({
-        where: { id: { in: rows.map((r) => r.userId) }, disabled: false },
-        select: { id: true, name: true },
-      });
       return json(
-        rows
-          .filter((r) => users.some((u) => u.id === r.userId))
-          .map((r) => ({
-            id: r.userId,
-            name: users.find((u) => u.id === r.userId)!.name,
-            points: r._sum.amount,
-          }))
-          .sort(
-            (a, b) =>
-              (b.points ?? 0) - (a.points ?? 0) || a.id.localeCompare(b.id),
-          ),
+        await sharedCache.getOrLoad("leaderboard:top100", 10000, async () => {
+          const rows = await db.points.groupBy({
+            by: ["userId"],
+            _sum: { amount: true },
+            orderBy: { _sum: { amount: "desc" } },
+            take: 100,
+          });
+          const users = await db.user.findMany({
+            where: { id: { in: rows.map((r) => r.userId) }, disabled: false },
+            select: { id: true, name: true },
+          });
+          return rows
+            .filter((r) => users.some((u) => u.id === r.userId))
+            .map((r) => ({
+              id: r.userId,
+              name: users.find((u) => u.id === r.userId)!.name,
+              points: r._sum.amount,
+            }))
+            .sort(
+              (a, b) =>
+                (b.points ?? 0) - (a.points ?? 0) || a.id.localeCompare(b.id),
+            );
+        }),
       );
     }
     if (path[0] === "admin") {
       requireRole(user, "ADMIN");
+      if (route === "admin/metrics" && method === "GET") {
+        const [pool, activeBattles, queuedBattles] = await Promise.all([
+          getDbPoolHealth(),
+          db.battle.count({ where: { status: "ACTIVE" } }),
+          db.battle.count({ where: { status: "QUEUED" } }),
+        ]);
+        return json({
+          runtime: metrics.snapshot(),
+          database: pool,
+          battles: { active: activeBattles, queued: queuedBattles },
+          caches: {
+            learnsets: getLearnsetCacheSize(),
+            sharedResponses: sharedCache.size(),
+          },
+        });
+      }
       if (path.length === 4 && path[1] === "users" && path[3] === "teams" && method === "GET") {
         const userId = id.parse(path[2]);
         const [pool, captures, teams] = await Promise.all([
@@ -856,7 +944,9 @@ async function handle(req: NextRequest) {
         return json(
           await transaction(async (tx) => {
             await audit(tx, "event.update", "campus");
-            return tx.event.update({ where: { id: "campus" }, data });
+            const updated = await tx.event.update({ where: { id: "campus" }, data });
+            sharedCache.invalidate("event:");
+            return updated;
           }),
         );
       }
@@ -1170,12 +1260,16 @@ async function handle(req: NextRequest) {
     log("api.error", {
       route: path[0],
       status,
-      correlationId: crypto.randomUUID(),
+      requestId,
       ...(status === 500
         ? { errorType: error instanceof Error ? error.name : "unknown" }
         : {}),
     });
-    return json({ error: message }, status);
+    return json(
+      { error: message, requestId },
+      status,
+      error instanceof AppError ? error.headers : undefined,
+    );
   }
 }
 export { handle as GET, handle as POST, handle as PATCH, handle as DELETE };

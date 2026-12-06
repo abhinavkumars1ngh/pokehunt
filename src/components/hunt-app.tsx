@@ -1280,7 +1280,10 @@ function Gyms() {
     );
   useEffect(() => {
     void load().catch((e) => setMessage(e.message));
-    const t = setInterval(() => void load().catch(() => {}), 5000);
+    const t = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void load().catch(() => {});
+    }, 5000);
     return () => clearInterval(t);
   }, []);
   return (
@@ -1550,7 +1553,10 @@ function Leader() {
     });
   useEffect(() => {
     void load().catch((e) => setMessage(e.message));
-    const t = setInterval(() => void load().catch(() => {}), 4000);
+    const t = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void load().catch(() => {});
+    }, 4000);
     return () => clearInterval(t);
   }, [orderDirty]);
   async function action(path: string, body: unknown, method = "POST") {

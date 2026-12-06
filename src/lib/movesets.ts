@@ -179,6 +179,7 @@ type CachedRawLearnset = {
   >;
 };
 
+const MAX_LEARNSET_CACHE_SIZE = 500;
 const learnsetCache = new Map<string, CachedRawLearnset>();
 const validatorCache = new Map<string, TeamValidator>();
 
@@ -342,6 +343,10 @@ function computeRawLearnset(
     isNatDex,
     entries,
   };
+  if (learnsetCache.size >= MAX_LEARNSET_CACHE_SIZE) {
+    const oldest = learnsetCache.keys().next().value;
+    if (oldest !== undefined) learnsetCache.delete(oldest);
+  }
   learnsetCache.set(cacheKey, result);
   return result;
 }

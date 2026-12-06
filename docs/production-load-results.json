@@ -1,0 +1,134 @@
+{
+  "timestamp": "2026-12-06T18:43:08.332Z",
+  "environment": "Local macOS Apple Silicon host, isolated PostgreSQL 16 (max_connections=100), Next.js production server (DB_POOL_LIMIT=20) + persistent Battle Worker (DB_POOL_LIMIT=15). Measured locally; not a cloud/tunnel guarantee.",
+  "scenarioC_qrBurst300": {
+    "requests": 300,
+    "wallMs": 1520,
+    "p50Ms": 154.1,
+    "p95Ms": 380.1,
+    "p99Ms": 427.9,
+    "statusCounts": {
+      "200": 300
+    },
+    "actualCapturesInDb": 300,
+    "idempotentReplaysConfirmed": 30
+  },
+  "scenarioA_mixed300": {
+    "concurrentUsers": 300,
+    "wallMs": 128,
+    "cachedCatalogMs": {
+      "p50": 21,
+      "p95": 25.3,
+      "p99": 27.6
+    },
+    "authReadMs": {
+      "p50": 23.7,
+      "p95": 26.9,
+      "p99": 27.4
+    },
+    "statusCounts": {
+      "200": 300
+    },
+    "dbPool": {
+      "total": 42,
+      "active": 1,
+      "idle": 41,
+      "waiting": 0
+    }
+  },
+  "scenarioB_mixed600": {
+    "concurrentUsers": 600,
+    "wallMs": 196,
+    "cachedCatalogMs": {
+      "p50": 16.6,
+      "p95": 19.6,
+      "p99": 20.5
+    },
+    "authReadMs": {
+      "p50": 17.9,
+      "p95": 20.5,
+      "p99": 22.4
+    },
+    "statusCounts": {
+      "200": 600
+    },
+    "dbPool": {
+      "total": 42,
+      "active": 1,
+      "idle": 41,
+      "waiting": 0
+    }
+  },
+  "scenarioD_battles150": {
+    "battles": 150,
+    "simultaneousConnections": 300,
+    "authenticatedPlayers": 300,
+    "completed": 150,
+    "protocolErrors": 0,
+    "totalWallMs": 899,
+    "ackLatencyMs": {
+      "p50": 20.2,
+      "p95": 80.2,
+      "p99": 91.6
+    },
+    "workerHealth": {
+      "ok": true,
+      "workerId": "9301bdb6-dbd7-41f9-8f75-27dc38f9d740",
+      "simulatorVersion": "pokemon-showdown@0.11.11",
+      "active": 151,
+      "sockets": 300,
+      "recovered": 1,
+      "processedActions": 680,
+      "eventLoopLagP95Ms": 21.07,
+      "rssMb": 425.6
+    },
+    "dbPool": {
+      "total": 55,
+      "active": 1,
+      "idle": 54,
+      "waiting": 0
+    }
+  },
+  "scenarioD_battles300": {
+    "battles": 300,
+    "simultaneousConnections": 600,
+    "authenticatedPlayers": 600,
+    "completed": 300,
+    "protocolErrors": 0,
+    "totalWallMs": 1657,
+    "ackLatencyMs": {
+      "p50": 35.1,
+      "p95": 121.4,
+      "p99": 138
+    },
+    "workerHealth": {
+      "ok": true,
+      "workerId": "9301bdb6-dbd7-41f9-8f75-27dc38f9d740",
+      "simulatorVersion": "pokemon-showdown@0.11.11",
+      "active": 451,
+      "sockets": 600,
+      "recovered": 1,
+      "processedActions": 2044,
+      "eventLoopLagP95Ms": 21.64,
+      "rssMb": 517.5
+    },
+    "dbPool": {
+      "total": 55,
+      "active": 1,
+      "idle": 54,
+      "waiting": 0
+    }
+  },
+  "scenarioG_workerRestartRecovery": {
+    "battleId": "cmxc6vwjl02jyd099fe40s7c3",
+    "statusBeforeRestart": "ACTIVE",
+    "inputLogBeforeRestart": 2,
+    "fencingTokenBeforeRestart": 1,
+    "restartMs": 740,
+    "statusAfterRecovery": "FINISHED",
+    "fencingTokenAfterRecovery": 2,
+    "winnerId": "cmxc6vwj902jud099m3n0ngp0",
+    "badgeCount": 0,
+    "recoveredSuccessfully": true
+  }
+}

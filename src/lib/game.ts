@@ -384,9 +384,8 @@ export async function claim(userId: string, token: string) {
   const hash = hashToken(token);
   return db.$transaction(
     async (tx) => {
-      await tx.$queryRaw`SELECT id FROM "Event" WHERE id='campus' FOR SHARE`;
+      // Lock only the individual trainer's row so different trainers scanning the same QR do not block each other
       await tx.$queryRaw`SELECT id FROM "User" WHERE id=${userId} FOR UPDATE`;
-      await tx.$queryRaw`SELECT id FROM "Encounter" WHERE "tokenHash"=${hash} FOR UPDATE`;
       const user = await tx.user.findUniqueOrThrow({ where: { id: userId } });
       ensure(
         !user.disabled && user.registered,
@@ -447,10 +446,18 @@ export async function claim(userId: string, token: string) {
           }),
           "This Pokémon is not in the event pool.",
         );
-      await tx.encounter.update({
-        where: { id: encounter.id },
-        data: { claims: { increment: 1 } },
-      });
+      // Atomic conditional increment enforces maxClaims without a global Event lock
+      const incremented = await tx.$executeRaw`
+        UPDATE "Encounter"
+        SET "claims" = "claims" + 1
+        WHERE "id" = ${encounter.id}
+          AND "active" = true
+          AND ("maxClaims" IS NULL OR "claims" < "maxClaims")
+      `;
+      ensure(
+        incremented === 1,
+        "All captures for this encounter have been claimed.",
+      );
       const rules = extractEventRules(event);
       let defaultMoves: string[] = [];
       let defaultAbility: string | null = null;

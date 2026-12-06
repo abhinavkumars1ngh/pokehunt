@@ -45,6 +45,8 @@ export function BattleArena({ id }: { id: string }) {
   const [request, setRequest] = useState<Request | null>(null);
   const [events, setEvents] = useState<string[]>([]);
   const seen = useRef(new Set<number>());
+  const lastEventId = useRef(0);
+  const reconnectAttempt = useRef(0);
   const [tera, setTera] = useState(false);
   const [order, setOrder] = useState("");
   const [ended, setEnded] = useState(false);
@@ -64,6 +66,7 @@ export function BattleArena({ id }: { id: string }) {
     function consume(event: { id: number; data: string }) {
       if (seen.current.has(event.id)) return;
       seen.current.add(event.id);
+      if (event.id > lastEventId.current) lastEventId.current = event.id;
       const lines = event.data.split("\n");
       for (const line of lines) {
         if (line.startsWith("|request|")) {
@@ -133,8 +136,16 @@ export function BattleArena({ id }: { id: string }) {
         const socket = new WebSocket(auth.url);
         ws.current = socket;
         socket.onopen = () => {
+          reconnectAttempt.current = 0;
+          setError("");
           setConnection("Connected");
-          socket.send(JSON.stringify({ type: "auth", token: auth.token }));
+          socket.send(
+            JSON.stringify({
+              type: "auth",
+              token: auth.token,
+              lastEventId: lastEventId.current,
+            }),
+          );
         };
         socket.onmessage = (e) => {
           const msg = JSON.parse(e.data);
@@ -148,6 +159,10 @@ export function BattleArena({ id }: { id: string }) {
             setRequest((r) =>
               r && r.rqid === msg.rqid ? { ...r, wait: true } : r,
             );
+          if (msg.type === "reconnecting") {
+            setConnection("Reconnecting");
+            setError(msg.message || "Battle server restarting. Reconnecting…");
+          }
           if (msg.type === "error") setError(msg.message);
           if (msg.type === "ended") {
             finished = true;
@@ -157,8 +172,19 @@ export function BattleArena({ id }: { id: string }) {
         };
         socket.onclose = () => {
           if (disposed || finished) return;
+          const attempt = reconnectAttempt.current++;
+          const backoffMs = Math.min(15000, 1000 * Math.pow(2, attempt)) + Math.floor(Math.random() * 500);
           setConnection("Reconnecting");
-          retry = setTimeout(connect, 2000);
+          // Bounded HTTP fallback to refresh committed events if WebSocket is degraded
+          if (attempt >= 2) {
+            void fetch(`/api/battles/${id}/events`)
+              .then((r) => (r.ok ? r.json() : []))
+              .then((evs: { id: number; data: string }[]) => {
+                if (!disposed) for (const ev of evs) consume(ev);
+              })
+              .catch(() => {});
+          }
+          retry = setTimeout(connect, backoffMs);
         };
         socket.onerror = () =>
           setError("Connection interrupted. Reconnecting automatically.");
