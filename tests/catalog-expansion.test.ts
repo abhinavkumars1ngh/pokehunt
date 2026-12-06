@@ -9,6 +9,7 @@ import gymCategories from "../src/lib/gym-categories.json";
 import gymEligible from "../src/lib/gym-eligible-species.json";
 import { db } from "../src/lib/db";
 import { claim, updateCaptureMoveset, ownedSets } from "../src/lib/game";
+import { allocatePokemonToLeader, saveGymDifficultyTeam } from "../src/lib/gym-teams";
 import { newToken, hashToken } from "../src/lib/security";
 import {
   DEFAULT_EVENT_RULES,
@@ -218,5 +219,84 @@ describe("Pokémon catalog expansion, sprite integrity, and 18-type coverage", (
     }
     const afterCount = await db.eventPokemon.count({ where: { eventId: "campus" } });
     expect(afterCount).toBe(beforeCount);
+  });
+
+  it("verifies Eelektross (#604) canonical stats, Levitate mechanics (Ground immunity + Mold Breaker exception), movesets, QR capture, and Electric gym allocation", async () => {
+    // 1. Canonical Bulbapedia / Showdown data
+    const sp = Dex.forGen(9).species.get("eelektross");
+    expect(sp.num).toBe(604);
+    expect(sp.types).toEqual(["Electric"]);
+    expect(sp.gen).toBe(5);
+    expect(Object.values(sp.abilities)).toEqual(["Levitate"]);
+    expect(sp.baseStats).toEqual({ hp: 85, atk: 115, def: 80, spa: 105, spd: 80, spe: 50 });
+    expect((Object.values(sp.baseStats) as number[]).reduce((a, b) => a + b, 0)).toBe(515);
+    expect((gymCategories as Record<string, string>)["eelektross"]).toBe("Electric");
+
+    // 2. Physical, special, and mixed recommendations
+    for (const style of ["physical", "special", "mixed"] as const) {
+      const rec = recommendMoveset("eelektross", style, DEFAULT_EVENT_RULES);
+      expect(rec.ability).toBe("Levitate");
+      expect(() => validatePokemonMoveset("eelektross", rec.moves, DEFAULT_EVENT_RULES, rec.ability)).not.toThrow();
+    }
+
+    // 3. Authoritative BattleStream: Levitate grants Ground immunity, while Mold Breaker bypasses Levitate
+    const runGroundTest = async (attackerSpecies: string, attackerAbility: string) => {
+      const eelSet = buildPokemonSet("eelektross", ["Thunderbolt", "Flamethrower", "Drain Punch", "Coil"], DEFAULT_EVENT_RULES, "Levitate");
+      const atkSet = buildPokemonSet(attackerSpecies, ["Earthquake"], DEFAULT_EVENT_RULES, attackerAbility);
+      const stream = new BattleStream();
+      const streams = getPlayerStreams(stream);
+      let logText = "";
+      const spectatorDone = (async () => {
+        for await (const chunk of streams.spectator) logText += chunk + "\n";
+      })();
+      for (const k of ["omniscient", "p1", "p2", "p3", "p4"] as const) {
+        void (async () => { for await (const _ of streams[k]) void _; })();
+      }
+      await stream.write(
+        `>start ${JSON.stringify({ formatid: "gen9ou", seed: [11, 12, 13, 14] })}\n` +
+        `>player p1 ${JSON.stringify({ name: "Trainer", team: Teams.pack([eelSet]) })}\n` +
+        `>player p2 ${JSON.stringify({ name: "Leader", team: Teams.pack([atkSet]) })}\n` +
+        `>p1 team 1\n>p2 team 1\n>p1 move 1\n>p2 move 1\n>forcetie`,
+      );
+      await spectatorDone;
+      return logText;
+    };
+
+    const immuneLog = await runGroundTest("garchomp", "Rough Skin");
+    expect(immuneLog).toContain("|-immune|p1a: Eelektross|[from] ability: Levitate");
+
+    const moldBreakerLog = await runGroundTest("haxorus", "Mold Breaker");
+    expect(moldBreakerLog).toContain("|-supereffective|p1a: Eelektross");
+
+    // 4. QR capture + Admin allocation to Electric gym leader + Easy/Medium/Hard team
+    const qrToken = newToken();
+    await db.encounter.create({
+      data: { speciesId: "eelektross", tokenHash: hashToken(qrToken), location: "Power Plant", createdBy: trainerId },
+    });
+    const qrRes = await claim(trainerId, qrToken);
+    expect(qrRes.capture.speciesId).toBe("eelektross");
+
+    const suffix = randomUUID().slice(-6);
+    const admin = await db.user.create({
+      data: { googleSub: `eel-a-${suffix}`, email: `eel-a-${suffix}@vitstudent.ac.in`, name: "Eel Admin", role: "ADMIN" },
+    });
+    const leader = await db.user.create({
+      data: { googleSub: `eel-l-${suffix}`, email: `eel-l-${suffix}@vitstudent.ac.in`, name: "Volt Leader", role: "GYM_LEADER" },
+    });
+    await db.gym.create({
+      data: {
+        name: `Volt Gym ${suffix}`, type: "Electric", description: "Electric gym", badgeName: "Volt Badge",
+        leaderId: leader.id, available: true, roster: ["eelektross"], team: [buildPokemonSet("eelektross", ["Thunderbolt"], DEFAULT_EVENT_RULES, "Levitate")] as never,
+      },
+    });
+    const alloc = await allocatePokemonToLeader(admin.id, leader.id, ["eelektross"], {
+      operationId: `eel-op-${suffix}`, reason: "Allocate mandatory Eelektross",
+    });
+    expect(alloc.createdCount).toBe(1);
+    const eelCapId = alloc.captures[0].id;
+    const hardTeam = await saveGymDifficultyTeam(leader.id, "HARD", [
+      { captureId: eelCapId, moves: ["Thunderbolt", "Flamethrower", "Drain Punch", "Coil"], ability: "Levitate" },
+    ]);
+    expect(hardTeam.members[0].capture.speciesId).toBe("eelektross");
   });
 });
