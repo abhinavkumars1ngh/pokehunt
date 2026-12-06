@@ -1,6 +1,13 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import eventSpecies from "../lib/event-species.json";
+import {
+  ActiveHpSnapshot,
+  CombatantState,
+  SideKey,
+  applyProtocolLine,
+  mergeActiveHpSnapshot,
+} from "../lib/battle-hp";
 
 const scenery: Record<string, string> = {
   normal: "route.png", fire: "volcanocave.png", water: "deepsea.png",
@@ -57,6 +64,7 @@ type Request = {
 export function BattleArena({ id }: { id: string }) {
   const [gymType, setGymType] = useState("");
   const [difficulty, setDifficulty] = useState<string | null>(null);
+  const [localSlot, setLocalSlot] = useState<SideKey | null>(null);
   const ws = useRef<WebSocket | null>(null);
   const [connection, setConnection] = useState("Connecting");
   const [error, setError] = useState("");
@@ -70,9 +78,10 @@ export function BattleArena({ id }: { id: string }) {
   const [ended, setEnded] = useState(false);
   const [deadline, setDeadline] = useState(0);
   const [now, setNow] = useState(Date.now());
-  const [combatants, setCombatants] = useState<
-    Record<string, { name: string; hp: string }>
-  >({});
+  const [combatantState, setCombatantState] = useState<CombatantState>({
+    lastRevision: 0,
+    lastEventId: 0,
+  });
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
@@ -81,7 +90,12 @@ export function BattleArena({ id }: { id: string }) {
     let disposed = false;
     let finished = false;
     let retry: ReturnType<typeof setTimeout>;
-    function consume(event: { id: number; data: string }) {
+    function consume(event: {
+      id: number;
+      data: string;
+      revision?: number;
+      activeHp?: ActiveHpSnapshot;
+    }) {
       if (seen.current.has(event.id)) return;
       seen.current.add(event.id);
       if (event.id > lastEventId.current) lastEventId.current = event.id;
@@ -103,18 +117,20 @@ export function BattleArena({ id }: { id: string }) {
           if (r.teamPreview)
             setOrder(r.side?.pokemon.map((_, i) => i + 1).join("") || "1");
         }
-        const p = line.split("|");
-        if (p[1] === "switch" || p[1] === "drag" || p[1] === "replace")
-          setCombatants((c) => ({
-            ...c,
-            [p[2].slice(0, 2)]: { name: p[3].split(",")[0], hp: p[4] },
-          }));
-        if (["-damage", "-heal"].includes(p[1]))
-          setCombatants((c) => ({
-            ...c,
-            [p[2].slice(0, 2)]: { ...c[p[2].slice(0, 2)], hp: p[3] },
-          }));
       }
+      setCombatantState((prev) => {
+        let next = prev;
+        for (const line of lines) {
+          next = applyProtocolLine(next, line, {
+            eventId: event.id,
+            revision: event.revision,
+          });
+        }
+        if (event.activeHp) {
+          next = mergeActiveHpSnapshot(next, event.activeHp);
+        }
+        return next;
+      });
       setEvents((e) =>
         [...e, ...lines.filter((l) => l && !l.startsWith("|request|"))].slice(
           -250,
@@ -162,6 +178,7 @@ export function BattleArena({ id }: { id: string }) {
         if (disposed) return;
         void resolveScenery(auth.gymType).catch(()=>{});
         if (auth.difficulty) setDifficulty(auth.difficulty);
+        if (auth.slot === "p1" || auth.slot === "p2") setLocalSlot(auth.slot);
         const socket = new WebSocket(auth.url);
         ws.current = socket;
         socket.onopen = () => {
@@ -181,7 +198,13 @@ export function BattleArena({ id }: { id: string }) {
           if (msg.deadline) setDeadline(msg.deadline);
           if (msg.type === "event") consume(msg);
           if (msg.type === "replay") {
+            if (msg.slot === "p1" || msg.slot === "p2") setLocalSlot(msg.slot);
             for (const event of msg.events) consume(event);
+            if (msg.activeHp) {
+              setCombatantState((prev) =>
+                mergeActiveHpSnapshot(prev, msg.activeHp as ActiveHpSnapshot),
+              );
+            }
             if (msg.waiting) setRequest((r) => (r ? { ...r, wait: true } : r));
           }
           if (msg.type === "accepted")
@@ -249,19 +272,41 @@ export function BattleArena({ id }: { id: string }) {
         </span>
       </div>
       <div className="battle-field" style={{backgroundImage: `url(/arenas/${scenery[gymType.trim().toLowerCase()] || "route.png"})`}}>
-        {Object.entries(combatants).map(([slot, p]) => (
-          <div className={`fighter ${slot}`} key={slot}>
-            {p.name && <FighterSprite name={p.name} />}
-            <div className="battle-vitals">
-            <h2>{p.name}</h2>
-            <progress
-              max={Number(p.hp?.split("/")[1]?.split(" ")[0]) || 100}
-              value={Number(p.hp?.split("/")[0]) || 0}
-            />
-            <p>{p.hp}</p></div>
-          </div>
-        ))}
-        {Object.keys(combatants).length === 0 && (
+        {(["p1", "p2"] as SideKey[])
+          .map((slot) => combatantState[slot])
+          .filter((p): p is NonNullable<typeof p> => Boolean(p))
+          .map((p) => {
+            const isOwn = localSlot ? p.side === localSlot : p.side === "p1";
+            return (
+              <div
+                className={`fighter ${p.side} ${p.fainted ? "fainted" : ""}`}
+                data-side={p.side}
+                data-hp={`${p.currentHp}/${p.maxHp}`}
+                key={p.side}
+                style={p.fainted ? { opacity: 0.55, filter: "grayscale(0.8)" } : undefined}
+              >
+                {p.name && <FighterSprite name={p.name} />}
+                <div className="battle-vitals">
+                  <h2>
+                    {p.name}
+                    <small style={{ marginLeft: 6, fontSize: 11, opacity: 0.7 }}>
+                      {isOwn ? "(You)" : "(Opponent)"}
+                    </small>
+                  </h2>
+                  <progress max={p.maxHp} value={p.currentHp} />
+                  <p>
+                    {p.currentHp}/{p.maxHp}
+                    {p.fainted
+                      ? " · FNT"
+                      : p.status
+                        ? ` · ${p.status.toUpperCase()}`
+                        : ""}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        {!combatantState.p1 && !combatantState.p2 && (
           <p>Teams are ready. Choose your starting order.</p>
         )}
       </div>

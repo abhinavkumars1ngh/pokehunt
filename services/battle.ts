@@ -9,6 +9,12 @@ import type { PokemonSet } from "pokemon-showdown/dist/sim/teams";
 import { db, log, transaction } from "../src/lib/db";
 import { finishBattle, FORMAT } from "../src/lib/game";
 import { extractEventRules, validateTeamWithRules } from "../src/lib/movesets";
+import {
+  ActiveHpSnapshot,
+  CanonicalPokemonHp,
+  computeHpPercentage,
+  withExactHpMod,
+} from "../src/lib/battle-hp";
 
 const secret = process.env.BATTLE_SERVICE_SECRET;
 if (!secret || secret.length < 32)
@@ -62,6 +68,35 @@ function generateSeed(): [number, number, number, number] {
     randomInt(1, 65535),
     randomInt(1, 65535),
   ];
+}
+
+function projectActiveHp(room: Room): ActiveHpSnapshot {
+  const b = room.stream.battle;
+  const projectSide = (sideKey: Slot): CanonicalPokemonHp | null => {
+    const side = sideKey === "p1" ? b?.p1 : b?.p2;
+    const active = side?.active?.[0];
+    if (!active) return null;
+    const currentHp = Math.max(0, active.hp);
+    const maxHp = Math.max(1, active.maxhp);
+    const speciesName = active.species?.name || active.name;
+    return {
+      pokemonInstanceId: `${sideKey}:${speciesName.toLowerCase().replace(/[^a-z0-9]/g, "")}`,
+      side: sideKey,
+      name: speciesName,
+      currentHp,
+      maxHp,
+      hpPercentage: computeHpPercentage(currentHp, maxHp),
+      fainted: Boolean(active.fainted || currentHp <= 0),
+      status: active.fainted ? "fnt" : active.status || null,
+      exact: true,
+    };
+  };
+  return {
+    revision: room.stateRevision,
+    turn: b?.turn ?? 0,
+    p1: projectSide("p1"),
+    p2: projectSide("p2"),
+  };
 }
 
 function send(socket: WebSocket, data: unknown) {
@@ -178,12 +213,14 @@ function attachStreamListeners(id: string, room: Room) {
           data: { battleId: id, slot, seq, data },
         });
         room.history[slot].push({ id: event.id, seq, data });
+        const activeHp = projectActiveHp(room);
         for (const socket of room.sockets[slot]) {
           send(socket, {
             type: "event",
             id: event.id,
             seq,
             revision: room.stateRevision,
+            activeHp,
             data,
             deadline: room.request[slot].deadline,
           });
@@ -378,8 +415,9 @@ async function bootRoom(
     rooms.set(id, room);
     attachStreamListeners(id, room);
 
+    const simFormat = withExactHpMod(battleFormat);
     const initCmd =
-      `>start ${JSON.stringify({ formatid: battleFormat, seed })}\n` +
+      `>start ${JSON.stringify({ formatid: simFormat, seed })}\n` +
       `>player p1 ${JSON.stringify({ name: "Trainer", team: Teams.pack(p1) })}\n` +
       `>player p2 ${JSON.stringify({ name: "Gym Leader", team: Teams.pack(p2) })}`;
 
@@ -527,6 +565,7 @@ wss.on("connection", (socket, req) => {
           events: missed,
           slot,
           revision: room.stateRevision,
+          activeHp: projectActiveHp(room),
           deadline: room.request[slot].deadline,
           waiting: room.request[slot].waiting,
         });
