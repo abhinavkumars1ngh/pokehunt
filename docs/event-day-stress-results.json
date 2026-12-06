@@ -1,0 +1,45 @@
+{
+  "timestamp": "2026-12-06T22:21:32.222Z",
+  "scenarioI_stress1000Users": {
+    "users": 1000,
+    "wallMs": 576,
+    "p50Ms": 28,
+    "p95Ms": 173.2,
+    "p99Ms": 198.2,
+    "statusCounts": {
+      "200": 1000
+    },
+    "dbPool": {
+      "total": 41,
+      "active": 1,
+      "idle": 40,
+      "waiting": 0
+    }
+  },
+  "scenarioE_massReconnect60Battles": {
+    "battles": 60,
+    "simultaneousParticipants": 120,
+    "reconnected": 120,
+    "wallMs": 36,
+    "reconnectP50Ms": 26,
+    "reconnectP95Ms": 28.2,
+    "reconnectP99Ms": 28.4,
+    "workerHealth": {
+      "ok": true,
+      "workerId": "1d8ef48b-5d7c-42bc-a53a-04161b7f8828",
+      "simulatorVersion": "pokemon-showdown@0.11.11",
+      "active": 61,
+      "sockets": 120,
+      "recovered": 1,
+      "processedActions": 0,
+      "eventLoopLagP95Ms": 21.38,
+      "rssMb": 339.1
+    },
+    "dbPool": {
+      "total": 55,
+      "active": 1,
+      "idle": 54,
+      "waiting": 0
+    }
+  }
+}

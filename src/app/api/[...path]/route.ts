@@ -422,29 +422,40 @@ async function handle(req: NextRequest) {
         })
         .strict()
         .parse(body);
+      const { data: savedTeam, replayed } = await withIdempotency(
+        user.id,
+        `teams.${teamId ? "update:" + teamId : "create"}`,
+        idempotencyKey,
+        input,
+        () =>
+          transaction(async (tx) => {
+            const sets = await ownedSets(user.id, input.captureIds, tx);
+            const data = {
+              name: input.name,
+              members: {
+                create: input.captureIds.map((captureId, position) => ({
+                  captureId,
+                  position,
+                  set: asJson(sets[position]),
+                })),
+              },
+            };
+            if (teamId) {
+              await tx.teamMember.deleteMany({ where: { teamId } });
+              return tx.team.update({ where: { id: teamId }, data });
+            }
+            const first =
+              (await tx.team.count({ where: { userId: user.id } })) === 0;
+            return tx.team.create({
+              data: { ...data, userId: user.id, active: first },
+            });
+          }),
+      );
+      if (replayed) metrics.recordIdempotentReplay();
       return json(
-        await transaction(async (tx) => {
-          const sets = await ownedSets(user.id, input.captureIds, tx);
-          const data = {
-            name: input.name,
-            members: {
-              create: input.captureIds.map((captureId, position) => ({
-                captureId,
-                position,
-                set: asJson(sets[position]),
-              })),
-            },
-          };
-          if (teamId) {
-            await tx.teamMember.deleteMany({ where: { teamId } });
-            return tx.team.update({ where: { id: teamId }, data });
-          }
-          const first =
-            (await tx.team.count({ where: { userId: user.id } })) === 0;
-          return tx.team.create({
-            data: { ...data, userId: user.id, active: first },
-          });
-        }),
+        savedTeam,
+        200,
+        replayed ? { "X-Idempotent-Replay": "true" } : undefined,
       );
     }
     if (path[0] === "teams" && path[2] === "export") {
@@ -483,56 +494,67 @@ async function handle(req: NextRequest) {
       );
     if (path[0] === "gyms" && path[2] === "challenge" && method === "POST") {
       await rateLimit(`gym-code:${user.id}`, 8);
-      return json(
-        await transaction(async (tx) => {
-          ensure(user.registered, "Register for the event first.", 403);
-          const event = await tx.event.findUniqueOrThrow({
-            where: { id: "campus" },
-          });
-          ensure(
-            gymBattlesOpen(event),
-            "Gym challenges are not open.",
-          );
-          const gym = await tx.gym.findUniqueOrThrow({
-            where: { id: path[1] },
-          });
-          ensure(
-            gym.available && gym.leaderId,
-            "This Gym Leader is unavailable.",
-          );
-          ensure(body.code === gymEntryCode(gym.id, gym.leaderId!), "Ask the gym leader for the current six-digit code.", 403);
-          ensure(gym.leaderId !== user.id, "You cannot challenge yourself.");
-          const team = await tx.team.findFirst({
-            where: { userId: user.id, active: true },
-            include: { members: true },
-          });
-          ensure(team, "Select an active team first.");
-          await ownedSets(
-            user.id,
-            team.members.map((m) => m.captureId),
-            tx,
-          );
-          const pending = await tx.challenge.findFirst({
-            where: {
-              trainerId: user.id,
-              status: { in: ["PENDING", "ACCEPTED"] },
-            },
-          });
-          ensure(!pending, "You already have a pending or active challenge.");
-          const recent = await tx.challenge.findFirst({
-            where: {
-              trainerId: user.id,
-              gymId: gym.id,
-              createdAt: {
-                gt: new Date(Date.now() - gym.cooldownMinutes * 60000),
+      const { data: createdChallenge, replayed } = await withIdempotency(
+        user.id,
+        `gyms.challenge:${path[1]}`,
+        idempotencyKey,
+        { gymId: path[1], code: body.code },
+        () =>
+          transaction(async (tx) => {
+            ensure(user.registered, "Register for the event first.", 403);
+            const event = await tx.event.findUniqueOrThrow({
+              where: { id: "campus" },
+            });
+            ensure(
+              gymBattlesOpen(event),
+              "Gym challenges are not open.",
+            );
+            const gym = await tx.gym.findUniqueOrThrow({
+              where: { id: path[1] },
+            });
+            ensure(
+              gym.available && gym.leaderId,
+              "This Gym Leader is unavailable.",
+            );
+            ensure(body.code === gymEntryCode(gym.id, gym.leaderId!), "Ask the gym leader for the current six-digit code.", 403);
+            ensure(gym.leaderId !== user.id, "You cannot challenge yourself.");
+            const team = await tx.team.findFirst({
+              where: { userId: user.id, active: true },
+              include: { members: true },
+            });
+            ensure(team, "Select an active team first.");
+            await ownedSets(
+              user.id,
+              team.members.map((m) => m.captureId),
+              tx,
+            );
+            const pending = await tx.challenge.findFirst({
+              where: {
+                trainerId: user.id,
+                status: { in: ["PENDING", "ACCEPTED"] },
               },
-            },
-          });
-          ensure(!recent, "Please wait before challenging this gym again.");
-          return tx.challenge.create({
-            data: { trainerId: user.id, gymId: gym.id },
-          });
-        }),
+            });
+            ensure(!pending, "You already have a pending or active challenge.");
+            const recent = await tx.challenge.findFirst({
+              where: {
+                trainerId: user.id,
+                gymId: gym.id,
+                createdAt: {
+                  gt: new Date(Date.now() - gym.cooldownMinutes * 60000),
+                },
+              },
+            });
+            ensure(!recent, "Please wait before challenging this gym again.");
+            return tx.challenge.create({
+              data: { trainerId: user.id, gymId: gym.id },
+            });
+          }),
+      );
+      if (replayed) metrics.recordIdempotentReplay();
+      return json(
+        createdChallenge,
+        200,
+        replayed ? { "X-Idempotent-Replay": "true" } : undefined,
       );
     }
     if (route === "challenges")
@@ -684,13 +706,24 @@ async function handle(req: NextRequest) {
             })
             .strict()
             .parse(body);
+          const { data: savedDiffTeam, replayed } = await withIdempotency(
+            user.id,
+            `gym.difficulty_team:${difficulty}`,
+            idempotencyKey,
+            input,
+            () =>
+              saveGymDifficultyTeam(
+                user.id,
+                difficulty,
+                input.members,
+                input.expectedVersion,
+              ),
+          );
+          if (replayed) metrics.recordIdempotentReplay();
           return json(
-            await saveGymDifficultyTeam(
-              user.id,
-              difficulty,
-              input.members,
-              input.expectedVersion,
-            ),
+            savedDiffTeam,
+            200,
+            replayed ? { "X-Idempotent-Replay": "true" } : undefined,
           );
         }
         if (
@@ -777,9 +810,14 @@ async function handle(req: NextRequest) {
           );
         }
       }
-      if (path[1] === "challenges" && method === "POST")
-        return json(
-          await transaction(async (tx) => {
+      if (path[1] === "challenges" && method === "POST") {
+        const { data: challengeOutcome, replayed } = await withIdempotency(
+          user.id,
+          `gym.challenge.${path[3]}:${path[2]}`,
+          idempotencyKey,
+          { challengeId: path[2], action: path[3], difficulty: body?.difficulty ?? null },
+          () =>
+            transaction(async (tx) => {
             const challenge = await tx.challenge.findUniqueOrThrow({
               where: { id: path[2] },
             });
@@ -894,21 +932,28 @@ async function handle(req: NextRequest) {
               where: { id: challenge.id },
               data: { status: "ACCEPTED" },
             });
-            return tx.battle.create({
-              data: {
-                challengeId: challenge.id,
-                gymId: gym.id,
-                trainerId: challenge.trainerId,
-                leaderId: user.id,
-                trainerTeam: asJson(structuredClone(sets)),
-                leaderTeam: asJson(structuredClone(leaderSets)),
-                difficulty: chosenDifficulty,
-                battleFormat: rules.battleFormat,
-                rulesSnapshot: asJson(rules),
-              },
-            });
-          }),
+              return tx.battle.create({
+                data: {
+                  challengeId: challenge.id,
+                  gymId: gym.id,
+                  trainerId: challenge.trainerId,
+                  leaderId: user.id,
+                  trainerTeam: asJson(structuredClone(sets)),
+                  leaderTeam: asJson(structuredClone(leaderSets)),
+                  difficulty: chosenDifficulty,
+                  battleFormat: rules.battleFormat,
+                  rulesSnapshot: asJson(rules),
+                },
+              });
+            }),
         );
+        if (replayed) metrics.recordIdempotentReplay();
+        return json(
+          challengeOutcome,
+          200,
+          replayed ? { "X-Idempotent-Replay": "true" } : undefined,
+        );
+      }
     }
     if (route === "battles")
       return json(

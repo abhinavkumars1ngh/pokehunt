@@ -882,13 +882,15 @@ export function Admin() {
           )}
           {tab === "monitor" && (
             <section className="panel">
-              <h2>Battle monitor</h2>
+              <h2>Battle &amp; infrastructure monitor</h2>
               <button
                 className="secondary"
                 onClick={() => load().catch((e) => setMessage(e.message))}
               >
                 Refresh
               </button>
+              <LiveMetrics />
+              <h3>Recent battles</h3>
               {data.battles.map((b) => (
                 <div className="list-row" key={b.id}>
                   <code>{b.id.slice(-8)}</code>
@@ -1276,5 +1278,87 @@ function LeaderAllocations({
         </>
       )}
     </section>
+  );
+}
+
+
+type AdminMetrics = {
+  runtime: {
+    uptimeSeconds: number;
+    totalRequests: number;
+    rateLimited: number;
+    idempotentReplays: number;
+    latencyMs: { p50: number; p95: number; p99: number };
+    cache: { hits: number; misses: number; hitRate: number };
+    eventLoopLagMs: { mean: number; p95: number; p99: number };
+    memoryMb: { rss: number; heapUsed: number; heapTotal: number };
+  };
+  database: { total: number; active: number; idle: number; waiting: number };
+  battles: { active: number; queued: number };
+  caches: { learnsets: number; sharedResponses: number };
+};
+
+function LiveMetrics() {
+  const [m, setM] = useState<AdminMetrics | null>(null);
+  const [err, setErr] = useState("");
+  const refresh = () =>
+    api<AdminMetrics>("admin/metrics")
+      .then((d) => {
+        setM(d);
+        setErr("");
+      })
+      .catch((e) => setErr((e as Error).message));
+
+  useEffect(() => {
+    void refresh();
+    const t = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void refresh();
+    }, 5000);
+    return () => clearInterval(t);
+  }, []);
+
+  if (err) return <p role="alert">{err}</p>;
+  if (!m) return <p className="fine">Loading infrastructure telemetry…</p>;
+  return (
+    <div className="capture-grid" style={{ marginTop: 12, marginBottom: 16 }}>
+      <div className="panel capture-card">
+        <span className="eyebrow">API LATENCY</span>
+        <strong>p95: {m.runtime.latencyMs.p95} ms</strong>
+        <span className="fine">
+          p50: {m.runtime.latencyMs.p50} ms · p99: {m.runtime.latencyMs.p99} ms ·{" "}
+          {m.runtime.totalRequests} reqs
+        </span>
+      </div>
+      <div className="panel capture-card">
+        <span className="eyebrow">POSTGRESQL POOL</span>
+        <strong>
+          {m.database.total} total ({m.database.active} active)
+        </strong>
+        <span className="fine">
+          {m.database.idle} idle · {m.database.waiting} waiting
+        </span>
+      </div>
+      <div className="panel capture-card">
+        <span className="eyebrow">BATTLES &amp; EVENT LOOP</span>
+        <strong>
+          {m.battles.active} active · {m.battles.queued} queued
+        </strong>
+        <span className="fine">
+          EL lag p95: {m.runtime.eventLoopLagMs.p95} ms · RSS:{" "}
+          {m.runtime.memoryMb.rss} MB
+        </span>
+      </div>
+      <div className="panel capture-card">
+        <span className="eyebrow">CACHES &amp; PROTECTION</span>
+        <strong>
+          Cache hit: {Math.round(m.runtime.cache.hitRate * 100)}%
+        </strong>
+        <span className="fine">
+          Learnsets: {m.caches.learnsets} · Replays:{" "}
+          {m.runtime.idempotentReplays} · 429s: {m.runtime.rateLimited}
+        </span>
+      </div>
+    </div>
   );
 }

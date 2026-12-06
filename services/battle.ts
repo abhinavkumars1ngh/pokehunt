@@ -58,6 +58,7 @@ type Room = {
 const rooms = new Map<string, Room>();
 const starting = new Map<string, Promise<void>>();
 let shuttingDown = false;
+let ready = false;
 let recoveredBattlesCount = 0;
 let processedActionsCount = 0;
 
@@ -110,9 +111,9 @@ function send(socket: WebSocket, data: unknown) {
 
 const server = createServer(async (req, res) => {
   if (req.url === "/health" || req.url === "/ready") {
-    if (req.url === "/ready" && shuttingDown) {
+    if (req.url === "/ready" && (shuttingDown || !ready)) {
       res.writeHead(503, { "Content-Type": "application/json" }).end(
-        JSON.stringify({ ok: false, shuttingDown: true }),
+        JSON.stringify({ ok: false, shuttingDown, recovering: !ready }),
       );
       return;
     }
@@ -778,12 +779,21 @@ server.listen(
   Number(process.env.BATTLE_PORT || 3001),
   process.env.BATTLE_HOST || "127.0.0.1",
   () => {
-    log("worker.ready", {
+    log("worker.listening", {
       port: Number(process.env.BATTLE_PORT || 3001),
       workerId,
       simulatorVersion: SIMULATOR_VERSION,
     });
-    void recoverOrphanedBattles().catch(() => log("worker.recovery.failed"));
+    void recoverOrphanedBattles()
+      .catch(() => log("worker.recovery.failed"))
+      .finally(() => {
+        ready = true;
+        log("worker.ready", {
+          port: Number(process.env.BATTLE_PORT || 3001),
+          workerId,
+          recovered: recoveredBattlesCount,
+        });
+      });
   },
 );
 
