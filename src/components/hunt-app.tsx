@@ -124,6 +124,8 @@ export function Creature({
     return <div className="creature-art"><img
       alt={species.name}
       width={192} height={192}
+      loading="lazy"
+      decoding="async"
       style={{ display: "block", width: "100%", height: "auto", imageRendering: "pixelated" }}
       src={archive ? "https://archives.bulbagarden.net/wiki/Special:Redirect/file/" + filename
         : bundled ? "/sprites/" + species.id + ".png"
@@ -1150,7 +1152,20 @@ function TeamBuilder() {
             return (
               <div className="panel capture-card" key={c.id}>
                 <div className="card-top">
-                  <strong>{c.species.name}</strong>
+                  <div className="actions">
+                    {eventSpecies.includes(c.species.id) && (
+                      <img
+                        src={`/sprites/${c.species.id}.png`}
+                        alt={c.species.name}
+                        width={48}
+                        height={48}
+                        loading="lazy"
+                        decoding="async"
+                        style={{ imageRendering: "pixelated" }}
+                      />
+                    )}
+                    <strong>{c.species.name}</strong>
+                  </div>
                   <span className="fine">{c.species.types.join(" / ")}</span>
                 </div>
                 {moves.length > 0 && (
@@ -1750,7 +1765,20 @@ function Leader() {
                 return (
                   <div className="panel capture-card" key={r.speciesId}>
                     <div className="card-top">
-                      <strong>{r.name}</strong>
+                      <div className="actions">
+                        {eventSpecies.includes(r.speciesId) && (
+                          <img
+                            src={`/sprites/${r.speciesId}.png`}
+                            alt={r.name}
+                            width={48}
+                            height={48}
+                            loading="lazy"
+                            decoding="async"
+                            style={{ imageRendering: "pixelated" }}
+                          />
+                        )}
+                        <strong>{r.name}</strong>
+                      </div>
                       <span className="fine">{r.types.join(" / ")}</span>
                     </div>
                     <div className="move-pills">

@@ -12,10 +12,27 @@ const scenery: Record<string, string> = {
 };
 
 function FighterSprite({name}: {name: string}) {
+  const [fallback, setFallback] = useState(false);
   const species = name.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const src = eventSpecies.includes(species) ? `/sprites/${species}.png`
+  const primary = eventSpecies.includes(species) ? `/sprites/${species}.png`
     : `https://play.pokemonshowdown.com/sprites/gen5/${species}.png`;
-  return <img className="battle-sprite" src={src} alt={name} />;
+  const src = fallback
+    ? `https://play.pokemonshowdown.com/sprites/gen5/${species}.png`
+    : primary;
+  return (
+    <img
+      className="battle-sprite"
+      src={src}
+      alt={name}
+      width={96}
+      height={96}
+      decoding="async"
+      style={{ imageRendering: "pixelated" }}
+      onError={() => {
+        if (!fallback) setFallback(true);
+      }}
+    />
+  );
 }
 
 type Request = {
@@ -73,6 +90,15 @@ export function BattleArena({ id }: { id: string }) {
           const r = JSON.parse(line.slice(9)) as Request;
           setRequest(r);
           setTera(false);
+          if (r.side?.pokemon) {
+            for (const p of r.side.pokemon) {
+              const sp = p.details.split(",")[0].toLowerCase().replace(/[^a-z0-9]/g, "");
+              if (eventSpecies.includes(sp) && typeof window !== "undefined") {
+                const img = new Image();
+                img.src = `/sprites/${sp}.png`;
+              }
+            }
+          }
           if (r.teamPreview)
             setOrder(r.side?.pokemon.map((_, i) => i + 1).join("") || "1");
         }
