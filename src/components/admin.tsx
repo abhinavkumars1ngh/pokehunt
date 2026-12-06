@@ -1292,10 +1292,45 @@ type AdminMetrics = {
     cache: { hits: number; misses: number; hitRate: number };
     eventLoopLagMs: { mean: number; p95: number; p99: number };
     memoryMb: { rss: number; heapUsed: number; heapTotal: number };
+    errors5xx?: number;
+    errorRate5xx?: number;
   };
-  database: { total: number; active: number; idle: number; waiting: number };
+  apiReady?: boolean;
+  battleWorker?: {
+    reachable: boolean;
+    ready: boolean;
+    recovering: boolean;
+    active?: number;
+    sockets?: number;
+    recovered?: number;
+    processedActions?: number;
+    eventLoopLagP95Ms?: number;
+    rssMb?: number;
+    uptimeSeconds?: number;
+  };
+  database: {
+    total: number;
+    instanceTotal?: number;
+    maxConnections?: number;
+    utilizationPct?: number;
+    active: number;
+    idle: number;
+    waiting: number;
+  };
   battles: { active: number; queued: number };
   caches: { learnsets: number; sharedResponses: number };
+  tunnel?: {
+    mode?: string;
+    site?: string;
+    api?: string;
+    battle?: string;
+    startedAt?: string;
+  } | null;
+  backups?: {
+    lastBackup: { file: string; at: string; sizeBytes: number } | null;
+    lastRecoveryTest: { at: string; ok: boolean; details?: string } | null;
+  };
+  warnings?: string[];
 };
 
 function LiveMetrics() {
@@ -1320,44 +1355,94 @@ function LiveMetrics() {
 
   if (err) return <p role="alert">{err}</p>;
   if (!m) return <p className="fine">Loading infrastructure telemetry…</p>;
+  const bw = m.battleWorker;
+  const maxConn = m.database.maxConnections ?? 100;
+  const instTotal = m.database.instanceTotal ?? m.database.total;
   return (
-    <div className="capture-grid" style={{ marginTop: 12, marginBottom: 16 }}>
-      <div className="panel capture-card">
-        <span className="eyebrow">API LATENCY</span>
-        <strong>p95: {m.runtime.latencyMs.p95} ms</strong>
-        <span className="fine">
-          p50: {m.runtime.latencyMs.p50} ms · p99: {m.runtime.latencyMs.p99} ms ·{" "}
-          {m.runtime.totalRequests} reqs
-        </span>
-      </div>
-      <div className="panel capture-card">
-        <span className="eyebrow">POSTGRESQL POOL</span>
-        <strong>
-          {m.database.total} total ({m.database.active} active)
-        </strong>
-        <span className="fine">
-          {m.database.idle} idle · {m.database.waiting} waiting
-        </span>
-      </div>
-      <div className="panel capture-card">
-        <span className="eyebrow">BATTLES &amp; EVENT LOOP</span>
-        <strong>
-          {m.battles.active} active · {m.battles.queued} queued
-        </strong>
-        <span className="fine">
-          EL lag p95: {m.runtime.eventLoopLagMs.p95} ms · RSS:{" "}
-          {m.runtime.memoryMb.rss} MB
-        </span>
-      </div>
-      <div className="panel capture-card">
-        <span className="eyebrow">CACHES &amp; PROTECTION</span>
-        <strong>
-          Cache hit: {Math.round(m.runtime.cache.hitRate * 100)}%
-        </strong>
-        <span className="fine">
-          Learnsets: {m.caches.learnsets} · Replays:{" "}
-          {m.runtime.idempotentReplays} · 429s: {m.runtime.rateLimited}
-        </span>
+    <div style={{ marginTop: 12, marginBottom: 16 }}>
+      {m.warnings && m.warnings.length > 0 && (
+        <div
+          role="alert"
+          className="panel"
+          style={{
+            marginBottom: 12,
+            borderColor: "#d97706",
+            background: "rgba(217, 119, 6, 0.12)",
+          }}
+        >
+          <strong>Infrastructure Warnings</strong>
+          <ul style={{ margin: "6px 0 0 18px" }}>
+            {m.warnings.map((w) => (
+              <li key={w}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="capture-grid">
+        <div className="panel capture-card">
+          <span className="eyebrow">API PROCESS ({m.apiReady ? "READY" : "DOWN"})</span>
+          <strong>p95: {m.runtime.latencyMs.p95} ms</strong>
+          <span className="fine">
+            p50: {m.runtime.latencyMs.p50} ms · p99: {m.runtime.latencyMs.p99} ms ·{" "}
+            {m.runtime.totalRequests} reqs · 5xx: {m.runtime.errors5xx ?? 0} (
+            {m.runtime.errorRate5xx ?? 0}%)
+          </span>
+          <span className="fine">
+            EL lag p95: {m.runtime.eventLoopLagMs.p95} ms · RSS:{" "}
+            {m.runtime.memoryMb.rss} MB
+          </span>
+        </div>
+        <div className="panel capture-card">
+          <span className="eyebrow">
+            BATTLE WORKER ({bw?.ready ? "READY" : bw?.recovering ? "RECOVERING" : "OFFLINE"})
+          </span>
+          <strong>
+            {bw?.reachable
+              ? `${bw.active ?? 0} rooms · ${bw.sockets ?? 0} sockets`
+              : "Unreachable"}
+          </strong>
+          <span className="fine">
+            DB active: {m.battles.active} · queued: {m.battles.queued} · recovered:{" "}
+            {bw?.recovered ?? 0}
+          </span>
+          <span className="fine">
+            EL lag p95: {bw?.eventLoopLagP95Ms ?? "—"} ms · RSS:{" "}
+            {bw?.rssMb ?? "—"} MB · actions: {bw?.processedActions ?? 0}
+          </span>
+        </div>
+        <div className="panel capture-card">
+          <span className="eyebrow">POSTGRESQL GLOBAL BUDGET</span>
+          <strong>
+            {instTotal} / {maxConn} ({m.database.utilizationPct ?? 0}%)
+          </strong>
+          <span className="fine">
+            App DB: {m.database.total} ({m.database.active} active ·{" "}
+            {m.database.idle} idle · {m.database.waiting} waiting)
+          </span>
+        </div>
+        <div className="panel capture-card">
+          <span className="eyebrow">CACHES, TUNNEL &amp; BACKUPS</span>
+          <strong>
+            Cache hit: {Math.round(m.runtime.cache.hitRate * 100)}% · Replays:{" "}
+            {m.runtime.idempotentReplays} · 429s: {m.runtime.rateLimited}
+          </strong>
+          <span className="fine">
+            Tunnel:{" "}
+            {m.tunnel?.api
+              ? `${m.tunnel.mode ?? "active"} (${m.tunnel.api.replace("https://", "")})`
+              : "Local only"}
+          </span>
+          <span className="fine">
+            Backup:{" "}
+            {m.backups?.lastBackup
+              ? `${new Date(m.backups.lastBackup.at).toLocaleString()} (${Math.round(m.backups.lastBackup.sizeBytes / 1024)} KB)`
+              : "None"}{" "}
+            · Restore test:{" "}
+            {m.backups?.lastRecoveryTest
+              ? `${m.backups.lastRecoveryTest.ok ? "PASS" : "FAIL"} (${new Date(m.backups.lastRecoveryTest.at).toLocaleDateString()})`
+              : "Not recorded"}
+          </span>
+        </div>
       </div>
     </div>
   );

@@ -2,21 +2,25 @@
 """
 PokéHunt Persistent Backend Supervisor
 ======================================
-Starts PostgreSQL, the Next.js API server, and the persistent Pokémon Showdown
-battle worker (or the full public Vercel+Cloudflare Mac host via --public),
-keeps macOS awake with caffeinate, continuously monitors health, and
-automatically restarts crashed/unhealthy services until killed (Ctrl+C / SIGTERM).
+Starts PostgreSQL, the Next.js API server, the persistent Pokémon Showdown
+battle worker, and optionally a Named Cloudflare Tunnel (production event mode)
+or Quick Tunnel (`--public`), keeps macOS awake with caffeinate, enforces a
+single-instance lockfile, continuously monitors health, and automatically
+restarts individual crashed/unhealthy services until killed (Ctrl+C / SIGTERM).
 
 Usage:
-  python3 run_backend.py                  # Local API (3300) + Battle Worker (3301)
-  python3 run_backend.py --public         # Full Vercel + Cloudflare tunnel host
-  python3 run_backend.py --rebuild        # Force `npm run build` before starting
-  python3 run_backend.py --skip-migrate   # Skip `npm run db:migrate` on startup
+  python3 run_backend.py                                       # Local API (3300) + Battle Worker (3301)
+  python3 run_backend.py --tunnel-name pokehunt-event          # Production Named Cloudflare Tunnel (3 independent services)
+  python3 run_backend.py --public --sync-vercel                # Quick Tunnel fallback (dev/staging only)
+  python3 run_backend.py --rebuild                             # Force `npm run build` before starting
+  python3 run_backend.py --skip-migrate                        # Skip `npm run db:migrate` on startup
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
+import json
 import os
 import shutil
 import signal
@@ -24,7 +28,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 from urllib.error import URLError
@@ -35,7 +39,9 @@ DEFAULT_SITE = "https://pokehunt-anime-realm.vercel.app"
 API_PORT = int(os.environ.get("API_PORT", "3300"))
 BATTLE_PORT = int(os.environ.get("BATTLE_PORT", "3301"))
 HEALTH_INTERVAL_S = 5.0
+PG_CHECK_INTERVAL_S = 30.0
 UNHEALTHY_RESTART_THRESHOLD = 4
+LOCK_PATH = Path.home() / ".pokehunt" / "supervisor.lock"
 
 
 def log(msg: str) -> None:
@@ -60,6 +66,24 @@ def load_dotenv(path: Path) -> Dict[str, str]:
     return env
 
 
+def acquire_singleton_lock() -> object:
+    LOCK_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fp = open(LOCK_PATH, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fp.seek(0)
+        owner = fp.read().strip() or "unknown"
+        fp.close()
+        log(f"ERROR: Another PokéHunt supervisor is already running (lock={LOCK_PATH}, pid={owner}). Exiting.")
+        raise SystemExit(2)
+    fp.seek(0)
+    fp.truncate()
+    fp.write(f"{os.getpid()}\n")
+    fp.flush()
+    return fp
+
+
 def check_http_ok(url: str, timeout_s: float = 3.0) -> bool:
     try:
         with urlopen(url, timeout=timeout_s) as resp:
@@ -68,9 +92,19 @@ def check_http_ok(url: str, timeout_s: float = 3.0) -> bool:
         return False
 
 
+def is_postgres_ready() -> bool:
+    pg_isready = shutil.which("pg_isready")
+    if not pg_isready:
+        return True
+    res = subprocess.run([pg_isready, "-q"], check=False)
+    return res.returncode == 0
+
+
 def ensure_postgres() -> None:
+    if is_postgres_ready():
+        return
     if shutil.which("brew"):
-        log("Ensuring PostgreSQL (postgresql@16) service is running...")
+        log("PostgreSQL not ready; ensuring postgresql@16 service is started...")
         subprocess.run(
             ["brew", "services", "start", "postgresql@16"],
             cwd=ROOT,
@@ -120,7 +154,7 @@ class ManagedService:
         self.started_at = now
         self.consecutive_failures = 0
 
-    def stop(self, timeout_s: float = 8.0) -> None:
+    def stop(self, timeout_s: float = 10.0) -> None:
         if not self.proc:
             return
         if self.proc.poll() is None:
@@ -151,7 +185,6 @@ class ManagedService:
                 self.start()
             return
 
-        # Reset backoff once service has stayed healthy for 30s
         if now - self.started_at > 30.0 and self.backoff_s > 1.0:
             self.backoff_s = 1.0
 
@@ -178,12 +211,22 @@ def main() -> int:
     parser.add_argument(
         "--public",
         action="store_true",
-        help="Run the full Vercel + Cloudflare tunnel Mac host (scripts/host-mac.mjs).",
+        help="Run the Quick Tunnel Mac host (scripts/host-mac.mjs; dev/staging only).",
+    )
+    parser.add_argument(
+        "--tunnel-name",
+        default=None,
+        help="Run a production Named Cloudflare Tunnel (`cloudflared tunnel run <name>`).",
+    )
+    parser.add_argument(
+        "--tunnel-config",
+        default=None,
+        help="Optional path to cloudflared config.yml for Named Tunnel mode.",
     )
     parser.add_argument(
         "--site",
         default=DEFAULT_SITE,
-        help=f"Canonical HTTPS site URL for --public mode (default: {DEFAULT_SITE}).",
+        help=f"Canonical HTTPS site URL (default: {DEFAULT_SITE}).",
     )
     parser.add_argument(
         "--sync-vercel",
@@ -203,6 +246,7 @@ def main() -> int:
     args = parser.parse_args()
 
     os.chdir(ROOT)
+    lock_fp = acquire_singleton_lock()
     base_env = load_dotenv(ROOT / ".env")
     base_env.setdefault("NODE_ENV", "production")
     base_env["MAC_BACKEND_ORIGIN"] = ""
@@ -211,8 +255,12 @@ def main() -> int:
     ensure_postgres()
     run_preflight(base_env, rebuild=args.rebuild, skip_migrate=args.skip_migrate)
 
+    tunnel_name = args.tunnel_name or base_env.get("CLOUDFLARE_TUNNEL_NAME")
+    tunnel_token = base_env.get("CLOUDFLARE_TUNNEL_TOKEN")
+    use_named_tunnel = bool(tunnel_name or tunnel_token)
+
     services: List[ManagedService] = []
-    if args.public:
+    if args.public and not use_named_tunnel:
         host_cmd = ["node", "scripts/host-mac.mjs", args.site]
         if args.sync_vercel:
             host_cmd.append("--sync-vercel")
@@ -227,17 +275,51 @@ def main() -> int:
         )
     else:
         api_env = dict(base_env)
-        api_env["DB_POOL_LIMIT"] = api_env.get("DB_POOL_LIMIT", "20")
+        api_env["DB_POOL_LIMIT"] = api_env.get("DB_POOL_LIMIT", "25")
         api_env["PORT"] = str(API_PORT)
-        api_env.setdefault("APP_URL", f"http://127.0.0.1:{API_PORT}")
-        api_env.setdefault("NEXTAUTH_URL", f"http://127.0.0.1:{API_PORT}")
-        api_env.setdefault("BATTLE_SERVICE_URL", f"ws://127.0.0.1:{BATTLE_PORT}")
+        api_env["BATTLE_PORT"] = str(BATTLE_PORT)
 
         battle_env = dict(base_env)
-        battle_env["DB_POOL_LIMIT"] = battle_env.get("BATTLE_DB_POOL_LIMIT", "15")
+        battle_env["DB_POOL_LIMIT"] = battle_env.get("BATTLE_DB_POOL_LIMIT", "20")
         battle_env["BATTLE_HOST"] = "127.0.0.1"
         battle_env["BATTLE_PORT"] = str(BATTLE_PORT)
-        battle_env.setdefault("APP_URL", api_env["APP_URL"])
+
+        if use_named_tunnel:
+            api_public = base_env.get("MAC_API_TUNNEL_URL", "").strip()
+            battle_public = base_env.get("MAC_BATTLE_TUNNEL_URL", "").strip()
+            if not api_public.startswith("https://") or not battle_public.startswith("https://"):
+                log(
+                    "ERROR: Named tunnel mode requires MAC_API_TUNNEL_URL and MAC_BATTLE_TUNNEL_URL "
+                    "(both https://...) in .env or environment."
+                )
+                return 1
+            api_env["APP_URL"] = args.site
+            api_env["NEXTAUTH_URL"] = args.site
+            api_env["BATTLE_SERVICE_URL"] = battle_public.replace("https://", "wss://", 1)
+            battle_env["APP_URL"] = args.site
+
+            hosting_dir = ROOT / ".hosting"
+            hosting_dir.mkdir(parents=True, exist_ok=True)
+            (hosting_dir / "runtime.json").write_text(
+                json.dumps(
+                    {
+                        "mode": "named-tunnel",
+                        "tunnelName": tunnel_name or "token-managed",
+                        "site": args.site,
+                        "api": api_public,
+                        "battle": api_env["BATTLE_SERVICE_URL"],
+                        "startedAt": datetime.now(timezone.utc).isoformat(),
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+        else:
+            api_env.setdefault("APP_URL", f"http://127.0.0.1:{API_PORT}")
+            api_env.setdefault("NEXTAUTH_URL", f"http://127.0.0.1:{API_PORT}")
+            api_env.setdefault("BATTLE_SERVICE_URL", f"ws://127.0.0.1:{BATTLE_PORT}")
+            battle_env.setdefault("APP_URL", api_env["APP_URL"])
 
         services.append(
             ManagedService(
@@ -254,9 +336,28 @@ def main() -> int:
                 cmd=["npx", "tsx", "services/battle.ts"],
                 env=battle_env,
                 health_url=f"http://127.0.0.1:{BATTLE_PORT}/ready",
-                grace_period_s=15.0,
+                grace_period_s=20.0,
             )
         )
+        if use_named_tunnel:
+            cf_cmd = ["cloudflared", "tunnel", "--no-autoupdate"]
+            if args.tunnel_config:
+                cf_cmd.extend(["--config", args.tunnel_config])
+            elif base_env.get("CLOUDFLARE_TUNNEL_CONFIG"):
+                cf_cmd.extend(["--config", base_env["CLOUDFLARE_TUNNEL_CONFIG"]])
+            if tunnel_token:
+                cf_cmd.extend(["run", "--token", tunnel_token])
+            else:
+                cf_cmd.extend(["run", str(tunnel_name)])
+            services.append(
+                ManagedService(
+                    name="cloudflared-named-tunnel",
+                    cmd=cf_cmd,
+                    env=base_env,
+                    health_url=None,
+                    grace_period_s=15.0,
+                )
+            )
 
     caffeinate_proc: Optional[subprocess.Popen] = None
     if shutil.which("caffeinate"):
@@ -276,10 +377,17 @@ def main() -> int:
     signal.signal(signal.SIGTERM, handle_signal)
 
     log("Backend supervisor active. Press Ctrl+C to stop.")
+    last_pg_check = time.monotonic()
     try:
         for svc in services:
             svc.start()
         while not stopping:
+            now = time.monotonic()
+            if now - last_pg_check >= PG_CHECK_INTERVAL_S:
+                last_pg_check = now
+                if not is_postgres_ready():
+                    log("WARNING: PostgreSQL health check failed; attempting restart...")
+                    ensure_postgres()
             for svc in services:
                 if stopping:
                     break
@@ -294,6 +402,11 @@ def main() -> int:
                 caffeinate_proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 caffeinate_proc.kill()
+        try:
+            fcntl.flock(lock_fp.fileno(), fcntl.LOCK_UN)
+            lock_fp.close()
+        except OSError:
+            pass
         log("All PokéHunt backend services stopped cleanly.")
     return 0
 

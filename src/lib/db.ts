@@ -101,10 +101,24 @@ export function log(action: string, details: Record<string, unknown> = {}) {
   );
 }
 
+function canonicalize(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(canonicalize);
+  const obj = value as Record<string, unknown>;
+  const sorted: Record<string, unknown> = {};
+  for (const key of Object.keys(obj).sort()) {
+    if (obj[key] !== undefined) sorted[key] = canonicalize(obj[key]);
+  }
+  return sorted;
+}
+
 function stableHash(payload: unknown): string {
-  const json = JSON.stringify(payload ?? null);
+  const json = JSON.stringify(canonicalize(payload ?? null));
   return createHash("sha256").update(json).digest("hex");
 }
+
+const IDEMPOTENCY_IN_PROGRESS = 102;
+const IDEMPOTENCY_LOCK_TTL_MS = 30_000;
 
 export async function withIdempotency<T>(
   userId: string,
@@ -124,68 +138,136 @@ export async function withIdempotency<T>(
     400,
   );
   const requestHash = stableHash(payload);
-  const now = new Date();
+  const uniqueWhere = {
+    userId_operation_key: { userId, operation, key: trimmedKey },
+  };
 
-  const existing = await db.idempotencyRecord.findUnique({
-    where: { userId_operation_key: { userId, operation, key: trimmedKey } },
-  });
-  if (existing && existing.expiresAt > now) {
-    ensure(
-      existing.requestHash === requestHash,
-      "Idempotency-Key was already used with a different request payload.",
-      409,
-    );
-    return { data: existing.response as T, replayed: true };
-  }
-  if (existing && existing.expiresAt <= now) {
-    await db.idempotencyRecord
-      .delete({ where: { id: existing.id } })
-      .catch(() => {});
-  }
-
-  const data = await fn();
-  try {
-    await db.idempotencyRecord.create({
-      data: {
-        userId,
-        operation,
-        key: trimmedKey,
-        requestHash,
-        statusCode: 200,
-        response: data as unknown as Prisma.InputJsonValue,
-        expiresAt: new Date(Date.now() + ttlMs),
-      },
-    });
-  } catch (e) {
-    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
-      const winner = await db.idempotencyRecord.findUnique({
-        where: { userId_operation_key: { userId, operation, key: trimmedKey } },
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const now = new Date();
+    let reservationId: string | null = null;
+    try {
+      const created = await db.idempotencyRecord.create({
+        data: {
+          userId,
+          operation,
+          key: trimmedKey,
+          requestHash,
+          statusCode: IDEMPOTENCY_IN_PROGRESS,
+          response: {} as Prisma.InputJsonValue,
+          expiresAt: new Date(Date.now() + IDEMPOTENCY_LOCK_TTL_MS),
+        },
+        select: { id: true },
       });
-      if (winner) {
+      reservationId = created.id;
+    } catch (e) {
+      if (!(e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002")) {
+        throw e;
+      }
+      // Record already exists (completed, in-flight, or expired)
+      const existing = await db.idempotencyRecord.findUnique({ where: uniqueWhere });
+      if (!existing) continue;
+      if (existing.expiresAt <= now) {
+        await db.idempotencyRecord
+          .deleteMany({ where: { id: existing.id, expiresAt: { lte: now } } })
+          .catch(() => {});
+        continue;
+      }
+      ensure(
+        existing.requestHash === requestHash,
+        "Idempotency-Key was already used with a different request payload.",
+        409,
+      );
+      if (existing.statusCode !== IDEMPOTENCY_IN_PROGRESS) {
+        return { data: existing.response as T, replayed: true };
+      }
+
+      // Another identical concurrent request is currently executing: wait for it instead of double-executing
+      const deadline = Date.now() + 10_000;
+      let delayMs = 25;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, delayMs));
+        delayMs = Math.min(200, Math.round(delayMs * 1.5));
+        const current = await db.idempotencyRecord.findUnique({ where: uniqueWhere });
+        if (!current) break; // Winner failed and released lock -> retry claiming
         ensure(
-          winner.requestHash === requestHash,
+          current.requestHash === requestHash,
           "Idempotency-Key was already used with a different request payload.",
           409,
         );
-        return { data: winner.response as T, replayed: true };
+        if (current.statusCode !== IDEMPOTENCY_IN_PROGRESS) {
+          return { data: current.response as T, replayed: true };
+        }
       }
+      const afterWait = await db.idempotencyRecord.findUnique({ where: uniqueWhere });
+      if (!afterWait) continue;
+      if (afterWait.statusCode !== IDEMPOTENCY_IN_PROGRESS) {
+        return { data: afterWait.response as T, replayed: true };
+      }
+      throw new AppError(
+        409,
+        "An identical request with this Idempotency-Key is still in progress. Please retry shortly.",
+      );
     }
-    throw e;
+
+    // We hold the exclusive atomic reservation for (userId, operation, key)
+    try {
+      const data = await fn();
+      await db.idempotencyRecord.update({
+        where: { id: reservationId },
+        data: {
+          statusCode: 200,
+          response: data as unknown as Prisma.InputJsonValue,
+          expiresAt: new Date(Date.now() + ttlMs),
+        },
+      });
+      return { data, replayed: false };
+    } catch (err) {
+      await db.idempotencyRecord
+        .deleteMany({ where: { id: reservationId, statusCode: IDEMPOTENCY_IN_PROGRESS } })
+        .catch(() => {});
+      throw err;
+    }
   }
-  return { data, replayed: false };
+  throw new AppError(409, "Could not acquire idempotency lock. Please retry.");
 }
 
 export async function getDbPoolHealth() {
-  const rows = await db.$queryRaw<
-    { total: number; active: number; idle: number; waiting: number }[]
-  >`
-    SELECT
-      count(*)::int AS total,
-      count(*) FILTER (WHERE state = 'active')::int AS active,
-      count(*) FILTER (WHERE state = 'idle')::int AS idle,
-      count(*) FILTER (WHERE wait_event_type IS NOT NULL AND state = 'active')::int AS waiting
-    FROM pg_stat_activity
-    WHERE datname = current_database()
-  `;
-  return rows[0] ?? { total: 0, active: 0, idle: 0, waiting: 0 };
+  const [activityRows, settingRows] = await Promise.all([
+    db.$queryRaw<
+      {
+        total: number;
+        instanceTotal: number;
+        active: number;
+        idle: number;
+        waiting: number;
+      }[]
+    >`
+      SELECT
+        count(*) FILTER (WHERE datname = current_database())::int AS total,
+        count(*)::int AS "instanceTotal",
+        count(*) FILTER (WHERE datname = current_database() AND state = 'active')::int AS active,
+        count(*) FILTER (WHERE datname = current_database() AND state = 'idle')::int AS idle,
+        count(*) FILTER (WHERE datname = current_database() AND wait_event_type IS NOT NULL AND state = 'active')::int AS waiting
+      FROM pg_stat_activity
+    `,
+    db.$queryRaw<{ maxConnections: number }[]>`
+      SELECT current_setting('max_connections')::int AS "maxConnections"
+    `,
+  ]);
+  const a = activityRows[0] ?? {
+    total: 0,
+    instanceTotal: 0,
+    active: 0,
+    idle: 0,
+    waiting: 0,
+  };
+  const maxConnections = settingRows[0]?.maxConnections ?? 100;
+  return {
+    ...a,
+    maxConnections,
+    utilizationPct:
+      maxConnections > 0
+        ? Math.round((a.instanceTotal / maxConnections) * 1000) / 10
+        : 0,
+  };
 }

@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
+import { readdir, readFile, stat } from "node:fs/promises";
+import os from "node:os";
+import pathMod from "node:path";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
 import { SignJWT } from "jose";
@@ -1086,12 +1089,19 @@ async function handle(req: NextRequest) {
           })
           .parse(body);
         const opId = input.operationId || idempotencyKey || undefined;
-        return json(
-          await allocatePokemonToLeader(user.id, input.leaderId, input.speciesIds, {
-            operationId: opId,
-            reason: input.reason,
-          }),
+        const { data: allocResult, replayed } = await withIdempotency(
+          user.id,
+          "admin:allocations",
+          opId && opId.length >= 8 ? opId : undefined,
+          { leaderId: input.leaderId, speciesIds: input.speciesIds, reason: input.reason },
+          () =>
+            allocatePokemonToLeader(user.id, input.leaderId, input.speciesIds, {
+              operationId: opId,
+              reason: input.reason,
+            }),
         );
+        if (replayed) metrics.recordIdempotentReplay();
+        return json(allocResult);
       }
       if (path[1] === "allocations" && path[2] && method === "DELETE") {
         const captureId = id.parse(path[2]);
@@ -1099,20 +1109,163 @@ async function handle(req: NextRequest) {
         return json(await revokeAdminAllocation(user.id, captureId, reason));
       }
       if (route === "admin/metrics" && method === "GET") {
-        const [pool, activeBattles, queuedBattles] = await Promise.all([
-          getDbPoolHealth(),
-          db.battle.count({ where: { status: "ACTIVE" } }),
-          db.battle.count({ where: { status: "QUEUED" } }),
-        ]);
-        return json({
-          runtime: metrics.snapshot(),
-          database: pool,
-          battles: { active: activeBattles, queued: queuedBattles },
-          caches: {
-            learnsets: getLearnsetCacheSize(),
-            sharedResponses: sharedCache.size(),
-          },
+        const payload = await sharedCache.getOrLoad("admin:metrics", 3000, async () => {
+          const battleHealthBase =
+            process.env.BATTLE_HEALTH_URL ||
+            `http://127.0.0.1:${process.env.BATTLE_PORT || 3301}`;
+
+          const fetchWorker = async () => {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 1500);
+            try {
+              const [hRes, rRes] = await Promise.all([
+                fetch(`${battleHealthBase}/health`, { signal: ctrl.signal }),
+                fetch(`${battleHealthBase}/ready`, { signal: ctrl.signal }),
+              ]);
+              const health = hRes.ok ? await hRes.json() : null;
+              return {
+                reachable: hRes.ok,
+                ready: rRes.ok,
+                recovering: !rRes.ok && hRes.ok,
+                ...(health ?? {}),
+              };
+            } catch {
+              return { reachable: false, ready: false, recovering: false };
+            } finally {
+              clearTimeout(timer);
+            }
+          };
+
+          const readTunnelInfo = async () => {
+            try {
+              const raw = await readFile(
+                pathMod.join(process.cwd(), ".hosting", "runtime.json"),
+                "utf8",
+              );
+              return JSON.parse(raw) as {
+                mode?: string;
+                site?: string;
+                api?: string;
+                battle?: string;
+                startedAt?: string;
+              };
+            } catch {
+              return null;
+            }
+          };
+
+          const readBackupInfo = async () => {
+            const home = os.homedir();
+            const backupDir =
+              process.env.POKEHUNT_BACKUP_DIR ||
+              pathMod.join(home, ".pokehunt", "backups");
+            let lastBackup: { file: string; at: string; sizeBytes: number } | null =
+              null;
+            try {
+              const files = (await readdir(/*turbopackIgnore: true*/ backupDir))
+                .filter((f) => f.startsWith("pokehunt-") && f.endsWith(".dump"))
+                .sort()
+                .reverse();
+              if (files[0]) {
+                const st = await stat(
+                  /*turbopackIgnore: true*/ pathMod.join(backupDir, files[0]),
+                );
+                lastBackup = {
+                  file: files[0],
+                  at: st.mtime.toISOString(),
+                  sizeBytes: st.size,
+                };
+              }
+            } catch {
+              // backup directory not yet created
+            }
+            let lastRecoveryTest: { at: string; ok: boolean; details?: string } | null =
+              null;
+            try {
+              const raw = await readFile(
+                pathMod.join(home, ".pokehunt", "last-recovery-test.json"),
+                "utf8",
+              );
+              lastRecoveryTest = JSON.parse(raw);
+            } catch {
+              // no recovery test recorded yet
+            }
+            return { lastBackup, lastRecoveryTest };
+          };
+
+          const [pool, activeBattles, queuedBattles, battleWorker, tunnel, backups] =
+            await Promise.all([
+              getDbPoolHealth(),
+              db.battle.count({ where: { status: "ACTIVE" } }),
+              db.battle.count({ where: { status: "QUEUED" } }),
+              fetchWorker(),
+              readTunnelInfo(),
+              readBackupInfo(),
+            ]);
+
+          const runtime = metrics.snapshot();
+          const errors5xx = Object.entries(runtime.statusCounts)
+            .filter(([code]) => code.startsWith("5"))
+            .reduce((sum, [, count]) => sum + count, 0);
+          const errorRate5xx =
+            runtime.totalRequests > 0
+              ? Math.round((errors5xx / runtime.totalRequests) * 10000) / 100
+              : 0;
+
+          const warnings: string[] = [];
+          if (!battleWorker.reachable) {
+            warnings.push("Battle worker is unreachable on localhost.");
+          } else if (!battleWorker.ready) {
+            warnings.push("Battle worker is recovering active battles (not ready yet).");
+          }
+          if (pool.utilizationPct >= 80) {
+            warnings.push(
+              `PostgreSQL connection utilization is high (${pool.instanceTotal}/${pool.maxConnections} = ${pool.utilizationPct}%).`,
+            );
+          }
+          if (errorRate5xx >= 1) {
+            warnings.push(`API 5xx error rate is elevated (${errorRate5xx}%).`);
+          }
+          if (runtime.eventLoopLagMs.p95 > 100) {
+            warnings.push(`API event-loop lag p95 is elevated (${runtime.eventLoopLagMs.p95} ms).`);
+          }
+          if (
+            battleWorker.reachable &&
+            typeof battleWorker.eventLoopLagP95Ms === "number" &&
+            battleWorker.eventLoopLagP95Ms > 100
+          ) {
+            warnings.push(
+              `Battle worker event-loop lag p95 is elevated (${battleWorker.eventLoopLagP95Ms} ms).`,
+            );
+          }
+          if (!backups.lastBackup) {
+            warnings.push("No local PostgreSQL backup found in ~/.pokehunt/backups.");
+          } else {
+            const ageHours =
+              (Date.now() - new Date(backups.lastBackup.at).getTime()) / 3600000;
+            if (ageHours > 24) {
+              warnings.push(
+                `Last PostgreSQL backup is ${Math.round(ageHours)}h old.`,
+              );
+            }
+          }
+
+          return {
+            apiReady: true,
+            runtime: { ...runtime, errors5xx, errorRate5xx },
+            battleWorker,
+            database: pool,
+            battles: { active: activeBattles, queued: queuedBattles },
+            caches: {
+              learnsets: getLearnsetCacheSize(),
+              sharedResponses: sharedCache.size(),
+            },
+            tunnel,
+            backups,
+            warnings,
+          };
         });
+        return json(payload);
       }
       if (path.length === 4 && path[1] === "users" && path[3] === "teams" && method === "GET") {
         const userId = id.parse(path[2]);

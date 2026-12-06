@@ -87,7 +87,15 @@ PLIST
     echo "Uninstalled $LABEL"
     ;;
   start)
-    launchctl kickstart -k "gui/$UID_NUM/$LABEL"
+    if launchctl print "gui/$UID_NUM/$LABEL" >/dev/null 2>&1; then
+      launchctl kickstart -k "gui/$UID_NUM/$LABEL"
+    else
+      if [[ ! -f "$PLIST" ]]; then
+        echo "ERROR: $PLIST not found. Run '$0 install-service' first." >&2
+        exit 1
+      fi
+      launchctl bootstrap "gui/$UID_NUM" "$PLIST"
+    fi
     echo "Started $LABEL"
     ;;
   stop)
@@ -95,7 +103,11 @@ PLIST
     echo "Stopped $LABEL"
     ;;
   restart)
-    launchctl kickstart -k "gui/$UID_NUM/$LABEL"
+    if launchctl print "gui/$UID_NUM/$LABEL" >/dev/null 2>&1; then
+      launchctl kickstart -k "gui/$UID_NUM/$LABEL"
+    else
+      launchctl bootstrap "gui/$UID_NUM" "$PLIST"
+    fi
     echo "Restarted $LABEL (active battles auto-recover via prngSeed + inputLog)"
     ;;
   status)
@@ -142,6 +154,9 @@ PLIST
     ;;
   backup)
     "$ROOT/scripts/backup-db.sh"
+    ;;
+  verify-backup)
+    "$ROOT/scripts/backup-db.sh" --verify "${1:-}"
     ;;
   restore)
     "$ROOT/scripts/backup-db.sh" --restore "${1:-}"

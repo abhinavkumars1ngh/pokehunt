@@ -1,0 +1,101 @@
+{
+  "timestamp": "2026-12-06T23:21:38.937Z",
+  "environment": "local-mac-isolated-staging-db",
+  "poolConfig": {
+    "apiPoolLimit": 25,
+    "battleWorkerPoolLimit": 20,
+    "pgMaxConnections": 100
+  },
+  "tiers": [
+    {
+      "label": "event-300u-30b",
+      "distinctUsers": 300,
+      "simultaneousBattles": 30,
+      "durationSec": 35.1,
+      "http": {
+        "totalRequests": 3225,
+        "reads": 2581,
+        "writes": 644,
+        "duplicateIdempotentRetries": 161,
+        "throughputRps": 91.9,
+        "statusCounts": {
+          "200": 2581,
+          "400": 805
+        },
+        "p50Ms": 168.9,
+        "p95Ms": 695.6,
+        "p99Ms": 1664
+      },
+      "battles": {
+        "started": 370,
+        "turnsResolved": 1162,
+        "actionsAccepted": 2088,
+        "completed": 366,
+        "hpDivergences": 0,
+        "wsErrors": 0,
+        "actionAckP50Ms": 66.6,
+        "actionAckP95Ms": 319.7,
+        "actionAckP99Ms": 570.6
+      },
+      "integrity": {
+        "duplicateLogicalCaptures": 0,
+        "duplicateBadges": 0
+      },
+      "resources": {
+        "maxPgInstanceConnections": 65,
+        "maxPgAppConnections": 53,
+        "maxPgWaiting": 3,
+        "pgMaxConnections": 100,
+        "workerStartRssMb": 103.5,
+        "workerEndRssMb": 138.2,
+        "workerMaxElLagP95Ms": 32.9,
+        "samples": 8
+      }
+    },
+    {
+      "label": "margin-600u-60b",
+      "distinctUsers": 600,
+      "simultaneousBattles": 60,
+      "durationSec": 35.2,
+      "http": {
+        "totalRequests": 3015,
+        "reads": 2413,
+        "writes": 602,
+        "duplicateIdempotentRetries": 151,
+        "throughputRps": 85.7,
+        "statusCounts": {
+          "200": 2413,
+          "400": 753
+        },
+        "p50Ms": 285.2,
+        "p95Ms": 2279,
+        "p99Ms": 3068.2
+      },
+      "battles": {
+        "started": 412,
+        "turnsResolved": 1249,
+        "actionsAccepted": 2210,
+        "completed": 364,
+        "hpDivergences": 0,
+        "wsErrors": 0,
+        "actionAckP50Ms": 121.1,
+        "actionAckP95Ms": 1160.5,
+        "actionAckP99Ms": 1428.9
+      },
+      "integrity": {
+        "duplicateLogicalCaptures": 0,
+        "duplicateBadges": 0
+      },
+      "resources": {
+        "maxPgInstanceConnections": 76,
+        "maxPgAppConnections": 64,
+        "maxPgWaiting": 2,
+        "pgMaxConnections": 100,
+        "workerStartRssMb": 126.5,
+        "workerEndRssMb": 233,
+        "workerMaxElLagP95Ms": 34.5,
+        "samples": 8
+      }
+    }
+  ]
+}

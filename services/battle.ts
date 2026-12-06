@@ -61,6 +61,8 @@ let shuttingDown = false;
 let ready = false;
 let recoveredBattlesCount = 0;
 let processedActionsCount = 0;
+let lastCleanupAt = 0;
+const workerStartedAt = Date.now();
 
 function generateSeed(): [number, number, number, number] {
   return [
@@ -127,8 +129,11 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": "application/json" }).end(
         JSON.stringify({
           ok: true,
+          ready,
+          shuttingDown,
           workerId,
           simulatorVersion: SIMULATOR_VERSION,
+          uptimeSeconds: Math.round((Date.now() - workerStartedAt) / 1000),
           active: rooms.size,
           sockets: totalSockets,
           recovered: recoveredBattlesCount,
@@ -183,6 +188,7 @@ async function cancel(id: string, reason = "Battle cancelled") {
 }
 
 function attachStreamListeners(id: string, room: Room) {
+  const replaySeq: Record<Slot, number> = { p1: 0, p2: 0 };
   for (const slot of ["p1", "p2"] as Slot[]) {
     void (async () => {
       for await (const chunk of room.streams[slot]) {
@@ -205,8 +211,15 @@ function attachStreamListeners(id: string, room: Room) {
             data = data.replace(line, "|request|" + JSON.stringify(req));
           }
         }
-        // During deterministic crash-recovery replay, do NOT duplicate already-committed DB events
-        if (room.recovering) continue;
+        // During deterministic crash-recovery replay:
+        // Skip chunks already committed to DB (replaySeq <= room.seq),
+        // but DO persist any trailing chunks that were lost between inputLog commit and battleEvent write!
+        if (room.recovering) {
+          replaySeq[slot] += 1;
+          if (replaySeq[slot] <= room.seq[slot]) {
+            continue;
+          }
+        }
 
         room.seq[slot] += 1;
         const seq = room.seq[slot];
@@ -425,9 +438,9 @@ async function bootRoom(
     if (isRecovery) {
       const replayLines = [initCmd, ...battle.inputLog].join("\n");
       await stream.write(replayLines);
-      // Allow stream microtasks to drain the replayed requests
-      await new Promise((r) => setTimeout(r, 30));
-      // Sync recovered rqid with the latest committed |request| in DB history so reconnecting clients match seamlessly
+      // Allow stream microtasks & any missing trailing battleEvent DB writes to settle
+      await new Promise((r) => setTimeout(r, 80));
+      // Sync recovered rqid with the simulator's latest replayed request (and DB history floor)
       for (const slot of ["p1", "p2"] as Slot[]) {
         let maxRqid = room.request[slot].rqid;
         for (const ev of room.history[slot]) {
@@ -699,24 +712,28 @@ wss.on("connection", (socket, req) => {
   socket.on("error", () => {});
 });
 
-// Recover any active battles that were left in-flight from a prior worker process
+// Recover ALL active battles left in-flight from a prior worker process before marking /ready
 async function recoverOrphanedBattles() {
-  const orphans = await db.battle.findMany({
-    where: {
-      status: "ACTIVE",
-      workerId: { not: workerId },
-    },
-    take: 50,
-  });
-  for (const b of orphans) {
-    if (b.prngSeed && b.prngSeed.length === 4) {
-      await startRoom(b.id);
-    } else if (
-      b.heartbeat &&
-      b.heartbeat.getTime() < Date.now() - staleMs
-    ) {
-      await cancel(b.id, "Stale unrecoverable battle");
+  for (;;) {
+    const orphans = await db.battle.findMany({
+      where: {
+        status: "ACTIVE",
+        workerId: { not: workerId },
+      },
+      take: 100,
+    });
+    if (orphans.length === 0) break;
+    for (const b of orphans) {
+      if (b.prngSeed && b.prngSeed.length === 4) {
+        await startRoom(b.id);
+      } else if (
+        b.heartbeat &&
+        b.heartbeat.getTime() < Date.now() - staleMs
+      ) {
+        await cancel(b.id, "Stale unrecoverable battle");
+      }
     }
+    if (orphans.length < 100) break;
   }
 }
 
@@ -762,12 +779,15 @@ setInterval(async () => {
       if (Date.now() - room.startedAt > 5400000)
         await cancel(id, "Maximum battle duration exceeded");
     }
-    await db.rateBucket.deleteMany({
-      where: { expiresAt: { lt: new Date() } },
-    });
-    await db.idempotencyRecord.deleteMany({
-      where: { expiresAt: { lt: new Date() } },
-    });
+    if (Date.now() - lastCleanupAt > 60000) {
+      lastCleanupAt = Date.now();
+      await db.rateBucket.deleteMany({
+        where: { expiresAt: { lt: new Date() } },
+      });
+      await db.idempotencyRecord.deleteMany({
+        where: { expiresAt: { lt: new Date() } },
+      });
+    }
   } catch {
     log("worker.poll.failed");
   } finally {
