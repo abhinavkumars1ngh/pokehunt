@@ -5,7 +5,8 @@ import { jwtVerify } from "jose";
 import { BattleStream, getPlayerStreams, Teams } from "pokemon-showdown";
 import type { PokemonSet } from "pokemon-showdown/dist/sim/teams";
 import { db, log, transaction } from "../src/lib/db";
-import { finishBattle, FORMAT, validateSets } from "../src/lib/game";
+import { finishBattle, FORMAT } from "../src/lib/game";
+import { extractEventRules, validateTeamWithRules } from "../src/lib/movesets";
 const secret = process.env.BATTLE_SERVICE_SECRET;
 if (!secret || secret.length < 32)
   throw new Error("BATTLE_SERVICE_SECRET requires 32+ characters");
@@ -103,8 +104,14 @@ async function initializeRoom(id: string) {
   try {
     const p1 = battle.trainerTeam as unknown as PokemonSet[],
       p2 = battle.leaderTeam as unknown as PokemonSet[];
-    validateSets(p1);
-    validateSets(p2);
+    const snapshotRules = extractEventRules(
+      (battle.rulesSnapshot as Record<string, unknown> | null) ?? {
+        battleFormat: battle.battleFormat || FORMAT,
+      },
+    );
+    const battleFormat = battle.battleFormat || snapshotRules.battleFormat || FORMAT;
+    validateTeamWithRules(p1, snapshotRules);
+    validateTeamWithRules(p2, snapshotRules);
     const stream = new BattleStream();
     const streams = getPlayerStreams(stream);
     const room: Room = {
@@ -204,7 +211,7 @@ async function initializeRoom(id: string) {
       }
     })().catch(() => cancel(id));
     await stream.write(
-      `>start ${JSON.stringify({ formatid: FORMAT })}\n>player p1 ${JSON.stringify({ name: "Trainer", team: Teams.pack(p1) })}\n>player p2 ${JSON.stringify({ name: "Gym Leader", team: Teams.pack(p2) })}`,
+      `>start ${JSON.stringify({ formatid: battleFormat })}\n>player p1 ${JSON.stringify({ name: "Trainer", team: Teams.pack(p1) })}\n>player p2 ${JSON.stringify({ name: "Gym Leader", team: Teams.pack(p2) })}`,
     );
     log("battle.started", { battleId: id });
   } catch {

@@ -11,6 +11,18 @@ type Overview = {
     announcement: string;
     minTeam: number;
     maxTeam: number;
+    generation: number;
+    battleFormat: string;
+    levelCap: number;
+    bannedPokemon: string[];
+    bannedMoves: string[];
+    restrictedAbilities: string[];
+    restrictedItems: string[];
+    permittedMethods: string[];
+    movesetCustomizationEnabled: boolean;
+    enforceOfficialLearnsets: boolean;
+    campusFreeLearnset: boolean;
+    customRulesNote: string;
   };
   users: {
     id: string;
@@ -419,6 +431,262 @@ export function Admin() {
                   </label>
                 ))}
               </div>
+              <h3>Battle &amp; moveset rules</h3>
+              <p className="fine">
+                Applied consistently to both trainers and gym leaders.
+              </p>
+              <div className="actions">
+                <label>
+                  Supported generation
+                  <select
+                    value={data.event.generation ?? 9}
+                    onChange={(e) => {
+                      const generation = Number(e.target.value);
+                      setData({
+                        ...data,
+                        event: {
+                          ...data.event,
+                          generation,
+                          battleFormat: `gen${generation}ou`,
+                        },
+                      });
+                    }}
+                  >
+                    {[9, 8, 7, 6, 5, 4, 3, 2, 1].map((g) => (
+                      <option key={g} value={g}>
+                        Generation {g}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Battle format
+                  <select
+                    value={data.event.battleFormat || "gen9ou"}
+                    onChange={(e) =>
+                      setData({
+                        ...data,
+                        event: { ...data.event, battleFormat: e.target.value },
+                      })
+                    }
+                  >
+                    {[
+                      "gen9ou",
+                      "gen9uu",
+                      "gen9anythinggoes",
+                      "gen9nationaldex",
+                      "gen8ou",
+                      "gen7ou",
+                      "gen6ou",
+                      "gen5ou",
+                      "gen4ou",
+                      "gen3ou",
+                      "gen2ou",
+                      "gen1ou",
+                    ].map((fmt) => (
+                      <option key={fmt} value={fmt}>
+                        {fmt.toUpperCase()}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Level cap
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={data.event.levelCap ?? 50}
+                    onChange={(e) =>
+                      setData({
+                        ...data,
+                        event: {
+                          ...data.event,
+                          levelCap: Number(e.target.value),
+                        },
+                      })
+                    }
+                  />
+                </label>
+              </div>
+              <label className="inline">
+                <input
+                  type="checkbox"
+                  checked={data.event.movesetCustomizationEnabled ?? true}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      event: {
+                        ...data.event,
+                        movesetCustomizationEnabled: e.target.checked,
+                      },
+                    })
+                  }
+                />
+                Enable custom moveset editor for trainers and gym leaders
+              </label>
+              <label className="inline">
+                <input
+                  type="checkbox"
+                  checked={data.event.enforceOfficialLearnsets ?? true}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      event: {
+                        ...data.event,
+                        enforceOfficialLearnsets: e.target.checked,
+                      },
+                    })
+                  }
+                />
+                Enforce official Pokémon learnset &amp; format restrictions
+              </label>
+              <label className="inline">
+                <input
+                  type="checkbox"
+                  checked={data.event.campusFreeLearnset ?? true}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      event: {
+                        ...data.event,
+                        campusFreeLearnset: e.target.checked,
+                      },
+                    })
+                  }
+                />
+                Campus open learnset (select any legally obtainable move without TM/level grinding)
+              </label>
+              <fieldset>
+                <legend>Permitted move acquisition methods</legend>
+                <div className="actions">
+                  {(
+                    [
+                      ["level-up", "Level-up"],
+                      ["tm", "TM / HM"],
+                      ["egg", "Egg"],
+                      ["tutor", "Move Tutor"],
+                      ["evolution", "Evolution"],
+                      ["form", "Form-specific"],
+                      ["event", "Event"],
+                    ] as const
+                  ).map(([methodId, label]) => {
+                    const current = data.event.permittedMethods || [];
+                    const checked = current.includes(methodId);
+                    return (
+                      <label className="inline" key={methodId}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            const next = e.target.checked
+                              ? Array.from(new Set([...current, methodId]))
+                              : current.filter((m) => m !== methodId);
+                            if (next.length > 0) {
+                              setData({
+                                ...data,
+                                event: { ...data.event, permittedMethods: next },
+                              });
+                            }
+                          }}
+                        />
+                        {label}
+                      </label>
+                    );
+                  })}
+                </div>
+              </fieldset>
+              <label>
+                Banned Pokémon &amp; forms (comma-separated)
+                <input
+                  placeholder="e.g. mewtwo, charizardmegax"
+                  value={(data.event.bannedPokemon || []).join(", ")}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      event: {
+                        ...data.event,
+                        bannedPokemon: e.target.value
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      },
+                    })
+                  }
+                />
+              </label>
+              <label>
+                Banned moves (comma-separated)
+                <input
+                  placeholder="e.g. spore, batonpass, doubleteam"
+                  value={(data.event.bannedMoves || []).join(", ")}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      event: {
+                        ...data.event,
+                        bannedMoves: e.target.value
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      },
+                    })
+                  }
+                />
+              </label>
+              <label>
+                Restricted abilities (comma-separated)
+                <input
+                  placeholder="e.g. moody, shadowtag"
+                  value={(data.event.restrictedAbilities || []).join(", ")}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      event: {
+                        ...data.event,
+                        restrictedAbilities: e.target.value
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      },
+                    })
+                  }
+                />
+              </label>
+              <label>
+                Restricted items (comma-separated)
+                <input
+                  placeholder="e.g. kingsrock, brightpowder"
+                  value={(data.event.restrictedItems || []).join(", ")}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      event: {
+                        ...data.event,
+                        restrictedItems: e.target.value
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      },
+                    })
+                  }
+                />
+              </label>
+              <label>
+                Custom event rules documentation
+                <textarea
+                  rows={3}
+                  maxLength={1000}
+                  placeholder="Document any intentional custom campus rules…"
+                  value={data.event.customRulesNote || ""}
+                  onChange={(e) =>
+                    setData({
+                      ...data,
+                      event: { ...data.event, customRulesNote: e.target.value },
+                    })
+                  }
+                />
+              </label>
               <button disabled={busy}>Save event settings</button>
             </form>
           )}

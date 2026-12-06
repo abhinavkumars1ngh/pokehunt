@@ -46,6 +46,18 @@ model Event {
   startsAt DateTime?
   endsAt DateTime?
   announcement String @default("Your campus. Your adventure.")
+  generation Int @default(9)
+  battleFormat String @default("gen9ou")
+  levelCap Int @default(50)
+  bannedPokemon String[] @default([])
+  bannedMoves String[] @default([])
+  restrictedAbilities String[] @default([])
+  restrictedItems String[] @default([])
+  permittedMethods String[] @default(["level-up", "tm", "egg", "tutor", "evolution", "form", "event"])
+  movesetCustomizationEnabled Boolean @default(true)
+  enforceOfficialLearnsets Boolean @default(true)
+  campusFreeLearnset Boolean @default(true)
+  customRulesNote String @default("")
   encounters Encounter[]
   pool EventPokemon[]
 }
@@ -99,6 +111,10 @@ model Capture {
   userId String
   encounterId String?
   speciesId String
+  moves String[] @default([])
+  ability String?
+  movesetVersion Int @default(0)
+  movesetUpdatedAt DateTime?
   createdAt DateTime @default(now())
   user User @relation(fields:[userId], references:[id])
   encounter Encounter? @relation(fields:[encounterId], references:[id])
@@ -138,6 +154,8 @@ model Gym {
   available Boolean @default(false)
   roster String[]
   team Json
+  customMovesets Json @default("{}")
+  teamVersion Int @default(0)
   reward Int @default(100)
   cooldownMinutes Int @default(10)
   challenges Challenge[]
@@ -162,6 +180,8 @@ model Battle {
   leaderId String
   trainerTeam Json
   leaderTeam Json
+  battleFormat String @default("gen9ou")
+  rulesSnapshot Json?
   status String @default("QUEUED")
   winnerId String?
   createdAt DateTime @default(now())

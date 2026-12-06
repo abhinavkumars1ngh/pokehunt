@@ -7,7 +7,34 @@ import { PDFDocument, StandardFonts } from "pdf-lib";
 import { db, ensure, AppError, transaction, log } from "@/lib/db";
 import { currentUser, requireRole, sameOrigin, rateLimit } from "@/lib/auth";
 import { gymEntryCode, newToken, hashToken, tokenSchema } from "@/lib/security";
-import { gymBattlesOpen, casualSet, claim, ownedSets, Teams, validateSets } from "@/lib/game";
+import {
+  gymBattlesOpen,
+  casualSet,
+  captureToSet,
+  claim,
+  ownedSets,
+  Teams,
+  updateCaptureMoveset,
+  resetCaptureMoveset,
+  updateGymPokemonMoveset,
+  resetGymPokemonMoveset,
+  updateGymTeam,
+  parseGymCustomMovesets,
+  resolveGymPokemonSet,
+} from "@/lib/game";
+import {
+  ALL_LEARN_METHODS,
+  PLAYSTYLES,
+  SUPPORTED_FORMATS,
+  analyzePokemonMatchup,
+  extractEventRules,
+  getLegalLearnset,
+  precomputeEventLearnsets,
+  recommendMoveset,
+  toId,
+  validateTeamWithRules,
+} from "@/lib/movesets";
+import { Dex } from "pokemon-showdown";
 import type { PokemonSet } from "pokemon-showdown/dist/sim/teams";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -95,14 +122,152 @@ async function handle(req: NextRequest) {
           orderBy: { species: { num: "asc" } },
         }),
       );
-    if (route === "collection")
-      return json(
-        await db.capture.findMany({
+    if (route === "collection") {
+      const [event, captures] = await Promise.all([
+        db.event.findUnique({ where: { id: "campus" } }),
+        db.capture.findMany({
           where: { userId: user.id },
           include: { species: true },
           orderBy: { createdAt: "desc" },
         }),
+      ]);
+      const rules = extractEventRules(event);
+      precomputeEventLearnsets(
+        Array.from(new Set(captures.map((c) => c.speciesId))),
+        rules,
       );
+      return json(
+        captures.map((c) => {
+          let effectiveMoves = c.moves;
+          if (!effectiveMoves.length) {
+            try {
+              effectiveMoves = recommendMoveset(c.speciesId, "balanced", rules).moves;
+            } catch {
+              effectiveMoves = [];
+            }
+          }
+          return {
+            ...c,
+            effectiveMoves,
+            matchup: analyzePokemonMatchup(c.speciesId, rules.generation),
+          };
+        }),
+      );
+    }
+    if (route === "rules" && method === "GET") {
+      const event = await db.event.findUnique({ where: { id: "campus" } });
+      return json({
+        rules: extractEventRules(event),
+        supportedFormats: SUPPORTED_FORMATS,
+        playstyles: PLAYSTYLES,
+        learnMethods: ALL_LEARN_METHODS,
+      });
+    }
+    if (path[0] === "learnsets" && path[1] && method === "GET") {
+      const event = await db.event.findUnique({ where: { id: "campus" } });
+      const rules = extractEventRules(event);
+      const speciesId = toId(path[1]);
+      const dex = Dex.forGen(rules.generation);
+      const sp = dex.species.get(speciesId);
+      ensure(sp.exists, "Unknown Pokémon.", 404);
+      const moves = getLegalLearnset(speciesId, rules);
+      return json({
+        species: {
+          id: sp.id,
+          num: sp.num,
+          name: sp.name,
+          types: sp.types,
+          baseStats: sp.baseStats,
+          abilities: Object.values(sp.abilities).filter(Boolean),
+        },
+        moves,
+        matchup: analyzePokemonMatchup(speciesId, rules.generation),
+        rules,
+      });
+    }
+    if (
+      path[0] === "learnsets" &&
+      path[1] &&
+      path[2] === "recommend" &&
+      method === "POST"
+    ) {
+      const event = await db.event.findUnique({ where: { id: "campus" } });
+      const rules = extractEventRules(event);
+      const input = z
+        .object({
+          playstyle: z.enum(PLAYSTYLES).default("balanced"),
+          ability: z.string().max(40).nullable().optional(),
+        })
+        .parse(body);
+      return json(
+        recommendMoveset(path[1], input.playstyle, rules, input.ability ?? null),
+      );
+    }
+    if (path[0] === "captures" && path[1] && path[2] === "moveset") {
+      const captureId = id.parse(path[1]);
+      if (method === "GET" && path.length === 3) {
+        const [event, capture] = await Promise.all([
+          db.event.findUnique({ where: { id: "campus" } }),
+          db.capture.findUnique({
+            where: { id: captureId },
+            include: { species: true },
+          }),
+        ]);
+        ensure(capture, "Pokémon not found.", 404);
+        ensure(
+          capture.userId === user.id,
+          "You cannot inspect or modify another trainer's Pokémon.",
+          403,
+        );
+        const rules = extractEventRules(event);
+        const learnset = getLegalLearnset(capture.speciesId, rules);
+        let currentSet: PokemonSet;
+        try {
+          currentSet = captureToSet(capture, rules);
+        } catch {
+          currentSet = casualSet(capture.speciesId, rules);
+        }
+        return json({
+          capture,
+          currentMoves: currentSet.moves,
+          ability: currentSet.ability,
+          movesetVersion: capture.movesetVersion,
+          learnset,
+          matchup: analyzePokemonMatchup(capture.speciesId, rules.generation),
+          rules,
+        });
+      }
+      if (method === "PATCH" && path.length === 3) {
+        const input = z
+          .object({
+            moves: z.array(z.string().trim().min(1).max(60)).min(1).max(4),
+            ability: z.string().trim().max(40).nullable().optional(),
+            expectedVersion: z.number().int().min(0).optional(),
+          })
+          .strict()
+          .parse(body);
+        const result = await updateCaptureMoveset(
+          user.id,
+          captureId,
+          input.moves,
+          {
+            ability: input.ability,
+            expectedVersion: input.expectedVersion,
+          },
+        );
+        return json(result);
+      }
+      if (method === "POST" && path[3] === "reset") {
+        const input = z
+          .object({
+            playstyle: z.enum(PLAYSTYLES).default("balanced"),
+          })
+          .parse(body);
+        return json(
+          await resetCaptureMoveset(user.id, captureId, input.playstyle),
+        );
+      }
+    }
     if (path[0] === "pokemon" && method === "GET")
       return json(await db.species.findUnique({ where: { id: path[1] } }));
     if (path[0] === "encounters" && method === "GET") {
@@ -308,10 +473,39 @@ async function handle(req: NextRequest) {
       requireRole(user, "GYM_LEADER", "ADMIN");
       const gym = await db.gym.findUnique({ where: { leaderId: user.id } });
       ensure(gym, "No gym is assigned to your account.", 404);
-      if (route === "gym-leader/dashboard")
+      if (route === "gym-leader/dashboard") {
+        const event = await db.event.findUnique({ where: { id: "campus" } });
+        const rules = extractEventRules(event);
+        precomputeEventLearnsets(gym.roster, rules);
+        const customMap = parseGymCustomMovesets(gym.customMovesets);
+        const dex = Dex.forGen(rules.generation);
+        const rosterDetails = gym.roster.map((spId) => {
+          const idNorm = toId(spId);
+          const sp = dex.species.get(idNorm);
+          let set: PokemonSet;
+          try {
+            set = resolveGymPokemonSet(idNorm, customMap, rules);
+          } catch {
+            set = casualSet(idNorm, rules);
+          }
+          return {
+            speciesId: idNorm,
+            name: sp.exists ? sp.name : spId,
+            num: sp.exists ? sp.num : 0,
+            types: sp.exists ? sp.types : [],
+            baseStats: sp.exists ? sp.baseStats : {},
+            abilities: sp.exists ? Object.values(sp.abilities).filter(Boolean) : [],
+            moves: set.moves,
+            ability: set.ability,
+            customized: Boolean(customMap[idNorm]?.moves?.length),
+            matchup: analyzePokemonMatchup(idNorm, rules.generation),
+          };
+        });
         return json({
-          entryCode: gymEntryCode(gym.id,user.id),
+          entryCode: gymEntryCode(gym.id, user.id),
           gym,
+          rules,
+          rosterDetails,
           challenges: await db.challenge.findMany({
             where: { gymId: gym.id },
             include: { battle: { select: { id: true, status: true } } },
@@ -319,6 +513,7 @@ async function handle(req: NextRequest) {
             take: 100,
           }),
         });
+      }
       if (route === "gym-leader/availability" && method === "PATCH")
         return json(
           await db.gym.update({
@@ -327,19 +522,48 @@ async function handle(req: NextRequest) {
           }),
         );
       if (route === "gym-leader/team" && method === "PATCH") {
-        const speciesIds = z.array(id).min(1).max(6).parse(body.speciesIds);
-        ensure(
-          speciesIds.every((s) => gym.roster.includes(s)),
-          "Choose Pokémon from your approved roster.",
-        );
-        const sets = speciesIds.map(casualSet);
-        validateSets(sets);
+        const input = z
+          .object({
+            speciesIds: z.array(id).min(1).max(6),
+            expectedVersion: z.number().int().min(0).optional(),
+          })
+          .parse(body);
         return json(
-          await db.gym.update({
-            where: { id: gym.id },
-            data: { team: asJson(sets) },
-          }),
+          await updateGymTeam(user.id, input.speciesIds, input.expectedVersion),
         );
+      }
+      if (
+        path[1] === "pokemon" &&
+        path[2] &&
+        path[3] === "moveset"
+      ) {
+        const speciesId = id.parse(path[2]);
+        if (method === "PATCH" && path.length === 4) {
+          const input = z
+            .object({
+              moves: z.array(z.string().trim().min(1).max(60)).min(1).max(4),
+              ability: z.string().trim().max(40).nullable().optional(),
+              expectedVersion: z.number().int().min(0).optional(),
+            })
+            .strict()
+            .parse(body);
+          return json(
+            await updateGymPokemonMoveset(user.id, speciesId, input.moves, {
+              ability: input.ability,
+              expectedVersion: input.expectedVersion,
+            }),
+          );
+        }
+        if (method === "POST" && path[4] === "reset") {
+          const input = z
+            .object({
+              playstyle: z.enum(PLAYSTYLES).default("balanced"),
+            })
+            .parse(body);
+          return json(
+            await resetGymPokemonMoveset(user.id, speciesId, input.playstyle),
+          );
+        }
       }
       if (path[1] === "challenges" && method === "POST")
         return json(
@@ -395,13 +619,12 @@ async function handle(req: NextRequest) {
               team.members.map((m) => m.captureId),
               tx,
             );
+            const rules = extractEventRules(event);
             const leaderSets = freshGym.team as unknown as PokemonSet[];
-            validateSets(leaderSets);
+            validateTeamWithRules(leaderSets, rules);
             ensure(
               leaderSets.every((s) =>
-                freshGym.roster.includes(
-                  s.species.toLowerCase().replace(/[^a-z0-9]/g, ""),
-                ),
+                freshGym.roster.map(toId).includes(toId(s.species)),
               ),
               "Gym team is outside its approved roster.",
             );
@@ -415,8 +638,10 @@ async function handle(req: NextRequest) {
                 gymId: gym.id,
                 trainerId: challenge.trainerId,
                 leaderId: user.id,
-                trainerTeam: asJson(sets),
-                leaderTeam: asJson(leaderSets),
+                trainerTeam: asJson(structuredClone(sets)),
+                leaderTeam: asJson(structuredClone(leaderSets)),
+                battleFormat: rules.battleFormat,
+                rulesSnapshot: asJson(rules),
               },
             });
           }),
@@ -598,12 +823,36 @@ async function handle(req: NextRequest) {
             announcement: z.string().max(300),
             minTeam: z.number().int().min(1).max(6),
             maxTeam: z.number().int().min(1).max(6),
+            generation: z.number().int().min(1).max(9).optional(),
+            battleFormat: z.string().trim().min(3).max(40).optional(),
+            levelCap: z.number().int().min(1).max(100).optional(),
+            bannedPokemon: z.array(z.string().trim().max(50)).max(200).optional(),
+            bannedMoves: z.array(z.string().trim().max(60)).max(300).optional(),
+            restrictedAbilities: z.array(z.string().trim().max(50)).max(200).optional(),
+            restrictedItems: z.array(z.string().trim().max(50)).max(200).optional(),
+            permittedMethods: z.array(z.enum(ALL_LEARN_METHODS)).min(1).optional(),
+            movesetCustomizationEnabled: z.boolean().optional(),
+            enforceOfficialLearnsets: z.boolean().optional(),
+            campusFreeLearnset: z.boolean().optional(),
+            customRulesNote: z.string().max(1000).optional(),
           })
           .parse(body);
         ensure(
           data.minTeam <= data.maxTeam,
           "Minimum team size exceeds maximum.",
         );
+        if (data.battleFormat) {
+          const normalizedFormat = toId(data.battleFormat);
+          ensure(
+            SUPPORTED_FORMATS.some((f) => f.id === normalizedFormat),
+            "Unsupported battle format.",
+          );
+          data.battleFormat = normalizedFormat;
+        }
+        if (data.bannedPokemon) data.bannedPokemon = Array.from(new Set(data.bannedPokemon.map(toId).filter(Boolean)));
+        if (data.bannedMoves) data.bannedMoves = Array.from(new Set(data.bannedMoves.map(toId).filter(Boolean)));
+        if (data.restrictedAbilities) data.restrictedAbilities = Array.from(new Set(data.restrictedAbilities.map(toId).filter(Boolean)));
+        if (data.restrictedItems) data.restrictedItems = Array.from(new Set(data.restrictedItems.map(toId).filter(Boolean)));
         return json(
           await transaction(async (tx) => {
             await audit(tx, "event.update", "campus");
@@ -804,10 +1053,12 @@ async function handle(req: NextRequest) {
           );
         }
         ensure(new Set(input.roster).size === input.roster.length, "Choose distinct Pokémon.");
-        const allSets = input.roster.map(casualSet);
-        for (const set of allSets) validateSets([set]);
-        const sets = allSets.slice(0, 6);
-        validateSets(sets);
+        const event = await db.event.findUnique({ where: { id: "campus" } });
+        const rules = extractEventRules(event);
+        const allSets = input.roster.map((s) => casualSet(s, rules));
+        for (const set of allSets) validateTeamWithRules([set], { ...rules, minTeam: 1, maxTeam: 6 });
+        const sets = allSets.slice(0, Math.min(6, rules.maxTeam));
+        validateTeamWithRules(sets, rules);
         return json(
           await transaction(async (tx) => {
             const previous = path[2] ? await tx.gym.findUniqueOrThrow({where:{id:path[2],deletedAt:null}}) : null;

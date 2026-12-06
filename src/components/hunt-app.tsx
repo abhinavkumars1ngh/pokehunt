@@ -24,6 +24,11 @@ import {
 import { Scanner } from "./scanner";
 import { BattleArena } from "./battle-arena";
 import { Admin } from "./admin";
+import {
+  MovesetEditor,
+  type EventRulesSummary,
+  type MatchupSummary,
+} from "./moveset-editor";
 export async function api<T = unknown>(
   path: string,
   method = "GET",
@@ -49,7 +54,16 @@ type Species = {
   abilities: string[];
   reference: string;
 };
-type Capture = { id: string; species: Species; createdAt: string };
+type Capture = {
+  id: string;
+  species: Species;
+  createdAt: string;
+  moves?: string[];
+  effectiveMoves?: string[];
+  ability?: string | null;
+  movesetVersion?: number;
+  matchup?: MatchupSummary;
+};
 type Event = {
   phase: string;
   paused: boolean;
@@ -969,18 +983,23 @@ function Catch({
 function TeamBuilder() {
   const [captures, setCaptures] = useState<Capture[]>([]);
   const [teams, setTeams] = useState<Team[]>([]);
+  const [rules, setRules] = useState<EventRulesSummary | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [name, setName] = useState("Campus explorers");
   const [editing, setEditing] = useState<string | null>(null);
+  const [editingCaptureId, setEditingCaptureId] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const load = () =>
-    Promise.all([api<Capture[]>("collection"), api<Team[]>("teams")]).then(
-      ([c, t]) => {
-        setCaptures(c);
-        setTeams(t);
-      },
-    );
+    Promise.all([
+      api<Capture[]>("collection"),
+      api<Team[]>("teams"),
+      api<{ rules: EventRulesSummary }>("rules"),
+    ]).then(([c, t, r]) => {
+      setCaptures(c);
+      setTeams(t);
+      setRules(r.rules);
+    });
   useEffect(() => {
     void load().catch((e) => setMessage(e.message));
   }, []);
@@ -1002,13 +1021,33 @@ function TeamBuilder() {
       setBusy(false);
     }
   }
+  const editingCapture = captures.find((c) => c.id === editingCaptureId) || null;
+  const maxTeam = rules?.maxTeam ?? 6;
   return (
     <>
       <Heading
         eyebrow="BETTER TOGETHER"
         title="Meet your dream team."
-        text="Casual mode · Level 50 · Legal moves picked for you. Choose up to six captured Pokémon."
+        text={
+          rules
+            ? `Gen ${rules.generation} · ${rules.battleFormat.toUpperCase()} · Level ${rules.levelCap} · Customize each Pokémon's moveset and build a team of ${rules.minTeam}–${rules.maxTeam}.`
+            : "Customize each Pokémon's moveset and choose up to six captured Pokémon."
+        }
       />
+      {editingCapture && (
+        <MovesetEditor
+          key={editingCapture.id}
+          mode="trainer"
+          captureId={editingCapture.id}
+          speciesId={editingCapture.species.id}
+          speciesName={editingCapture.species.name}
+          initialMoves={editingCapture.effectiveMoves || editingCapture.moves}
+          initialAbility={editingCapture.ability}
+          expectedVersion={editingCapture.movesetVersion}
+          onSaved={load}
+          onClose={() => setEditingCaptureId(null)}
+        />
+      )}
       <section className="panel">
         <label>
           Team name
@@ -1019,34 +1058,55 @@ function TeamBuilder() {
           />
         </label>
         <div className="team-slots">
-          {Array.from({ length: 6 }, (_, i) => {
+          {Array.from({ length: maxTeam }, (_, i) => {
             const c = captures.find((c) => c.id === selected[i]);
+            const moves = c?.effectiveMoves?.length ? c.effectiveMoves : c?.moves || [];
             return (
               <div key={i} className={`team-slot ${c ? "filled" : ""}`}>
                 {c ? (
                   <>
                     <strong>{c.species.name}</strong>
                     <span className="fine">{c.species.types.join(" / ")}</span>
-                    <button
-                      className="quiet"
-                      onClick={() =>
-                        setSelected(selected.filter((x) => x !== c.id))
-                      }
-                    >
-                      Remove
-                    </button>
-                    {i > 0 && (
-                      <button
-                        className="quiet"
-                        onClick={() => {
-                          const next = [...selected];
-                          [next[i - 1], next[i]] = [next[i], next[i - 1]];
-                          setSelected(next);
-                        }}
-                      >
-                        Move left
-                      </button>
+                    {moves.length > 0 && (
+                      <div className="move-pills">
+                        {moves.map((m) => (
+                          <span className="move-pill" key={m}>
+                            {m}
+                          </span>
+                        ))}
+                      </div>
                     )}
+                    <div className="actions">
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => setEditingCaptureId(c.id)}
+                      >
+                        Customize moves
+                      </button>
+                      <button
+                        type="button"
+                        className="quiet"
+                        onClick={() =>
+                          setSelected(selected.filter((x) => x !== c.id))
+                        }
+                      >
+                        Remove
+                      </button>
+                      {i > 0 && (
+                        <button
+                          type="button"
+                          className="quiet"
+                          onClick={() => {
+                            const next = [...selected];
+                            [next[i - 1], next[i]] = [next[i], next[i - 1]];
+                            setSelected(next);
+                          }}
+                        >
+                          Move left
+                        </button>
+                      )}
+                    </div>
                   </>
                 ) : (
                   <>
@@ -1076,24 +1136,57 @@ function TeamBuilder() {
         </div>
         <p role="status">{message}</p>
       </section>
-      <h2>Your captures</h2>
+      <h2>Your captured Pokémon</h2>
       {!captures.length ? (
         <Empty
           title="Your team starts with a discovery."
           text="Find a campus QR code and catch your first Pokémon."
         />
       ) : (
-        <div className="select-captures">
-          {captures.map((c) => (
-            <button
-              className="secondary"
-              key={c.id}
-              disabled={selected.includes(c.id) || selected.length === 6}
-              onClick={() => setSelected([...selected, c.id])}
-            >
-              {c.species.name} <Plus size={14} />
-            </button>
-          ))}
+        <div className="capture-grid">
+          {captures.map((c) => {
+            const moves = c.effectiveMoves?.length ? c.effectiveMoves : c.moves || [];
+            const inTeam = selected.includes(c.id);
+            return (
+              <div className="panel capture-card" key={c.id}>
+                <div className="card-top">
+                  <strong>{c.species.name}</strong>
+                  <span className="fine">{c.species.types.join(" / ")}</span>
+                </div>
+                {moves.length > 0 && (
+                  <div className="move-pills">
+                    {moves.map((m) => (
+                      <span className="move-pill" key={m}>
+                        {m}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {c.matchup && c.matchup.weaknesses.length > 0 && (
+                  <span className="fine">
+                    Weak: {c.matchup.weaknesses.map((w) => w.type).join(", ")}
+                  </span>
+                )}
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={inTeam || selected.length >= maxTeam}
+                    onClick={() => setSelected([...selected, c.id])}
+                  >
+                    {inTeam ? "In team" : "Add to team"} <Plus size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    className="quiet"
+                    onClick={() => setEditingCaptureId(c.id)}
+                  >
+                    Customize moves
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
       <h2>Saved teams</h2>
@@ -1104,7 +1197,14 @@ function TeamBuilder() {
               {t.active ? "ACTIVE TEAM" : "SAVED TEAM"}
             </span>
             <h3>{t.name}</h3>
-            <p>{t.members.map((m) => m.capture.species.name).join(" · ")}</p>
+            <div className="saved-team-members">
+              {t.members.map((m) => (
+                <div className="fine" key={m.captureId}>
+                  <strong>{m.capture.species.name}:</strong>{" "}
+                  {(m.set?.moves || []).join(", ")}
+                </div>
+              ))}
+            </div>
             <div className="actions">
               <button
                 className="secondary"
@@ -1406,9 +1506,26 @@ function ProfileSettings({
   );
 }
 function Leader() {
+  type RosterDetail = {
+    speciesId: string;
+    name: string;
+    num: number;
+    types: string[];
+    abilities: string[];
+    moves: string[];
+    ability: string;
+    customized: boolean;
+    matchup: MatchupSummary;
+  };
   type Dashboard = {
     entryCode: string;
-    gym: Gym & { roster: string[]; team: { species: string }[] };
+    gym: Gym & {
+      roster: string[];
+      team: { species: string; moves?: string[]; ability?: string }[];
+      teamVersion?: number;
+    };
+    rules?: EventRulesSummary;
+    rosterDetails?: RosterDetail[];
     challenges: {
       id: string;
       trainerId: string;
@@ -1418,29 +1535,76 @@ function Leader() {
   };
   const [data, setData] = useState<Dashboard | null>(null);
   const [message, setMessage] = useState("");
-  const [roster, setRoster] = useState<string[]>([]);
-  const load = () => api<Dashboard>("gym-leader/dashboard").then(setData);
+  const [rosterOrder, setRosterOrder] = useState<string[]>([]);
+  const [orderDirty, setOrderDirty] = useState(false);
+  const [editingSpeciesId, setEditingSpeciesId] = useState<string | null>(null);
+  const load = () =>
+    api<Dashboard>("gym-leader/dashboard").then((d) => {
+      setData(d);
+      setRosterOrder((prev) => {
+        if (prev.length > 0 && orderDirty) return prev;
+        return d.gym.team.map((s) =>
+          s.species.toLowerCase().replace(/[^a-z0-9]/g, ""),
+        );
+      });
+    });
   useEffect(() => {
     void load().catch((e) => setMessage(e.message));
     const t = setInterval(() => void load().catch(() => {}), 4000);
     return () => clearInterval(t);
-  }, []);
+  }, [orderDirty]);
   async function action(path: string, body: unknown, method = "POST") {
     try {
       await api(path, method, body);
+      setOrderDirty(false);
       await load();
       setMessage("Saved.");
     } catch (e) {
       setMessage((e as Error).message);
     }
   }
+  const maxTeam = data?.rules?.maxTeam ?? 6;
+  const minTeam = data?.rules?.minTeam ?? 1;
+  const editingDetail =
+    data?.rosterDetails?.find((r) => r.speciesId === editingSpeciesId) || null;
+  const activeDetails = rosterOrder
+    .map((id) => data?.rosterDetails?.find((r) => r.speciesId === id))
+    .filter((r): r is RosterDetail => Boolean(r));
+  const weaknessCounts: Record<string, number> = {};
+  for (const d of activeDetails) {
+    for (const w of d.matchup.weaknesses) {
+      weaknessCounts[w.type] = (weaknessCounts[w.type] || 0) + 1;
+    }
+  }
+  const sharedWeaknesses = Object.entries(weaknessCounts)
+    .filter(([, count]) => count >= 2)
+    .sort((a, b) => b[1] - a[1]);
+
   return (
     <>
       <Heading
         eyebrow="GYM LEADER FIELD DESK"
         title={data?.gym.name || "Your gym dashboard"}
+        text={
+          data?.rules
+            ? `Gen ${data.rules.generation} · ${data.rules.battleFormat.toUpperCase()} · Level ${data.rules.levelCap} · Customize movesets and prepare your battle order before accepting challenges.`
+            : undefined
+        }
       />
       <p role="status">{message}</p>
+      {data && editingDetail && (
+        <MovesetEditor
+          key={editingDetail.speciesId}
+          mode="gym-leader"
+          speciesId={editingDetail.speciesId}
+          speciesName={editingDetail.name}
+          initialMoves={editingDetail.moves}
+          initialAbility={editingDetail.ability}
+          expectedVersion={data.gym.teamVersion}
+          onSaved={load}
+          onClose={() => setEditingSpeciesId(null)}
+        />
+      )}
       {data && (
         <>
           <section className="panel">
@@ -1455,39 +1619,178 @@ function Leader() {
             >
               {data.gym.available ? "Go offline" : "Open for challenges"}
             </button>
-            <h2>Gym entry code</h2><p>Give trainers this code to challenge your gym. It changes every ten minutes.</p><strong>{data.entryCode}</strong>
-            <h2>Approved roster</h2>
+            <h2>Gym entry code</h2>
             <p>
-              Current team: {data.gym.team.map((s) => s.species).join(", ")}
+              Give trainers this code to challenge your gym. It changes every ten
+              minutes.
             </p>
-            <div className="actions">
-              {data.gym.roster.map((s) => (
-                <label className="inline" key={s}>
-                  <input
-                    type="checkbox"
-                    checked={roster.includes(s)}
-                    onChange={(e) =>
-                      setRoster(
-                        e.target.checked
-                          ? [...roster, s]
-                          : roster.filter((x) => x !== s),
-                      )
-                    }
-                  />
-                  {s}
-                </label>
-              ))}
+            <strong>{data.entryCode}</strong>
+          </section>
+
+          <section className="panel">
+            <h2>Active battle team ({rosterOrder.length}/{maxTeam})</h2>
+            <p className="fine">
+              Reorder your starting lineup or customize individual Pokémon movesets.
+              Changes apply to future battles without affecting ongoing matches.
+            </p>
+            {sharedWeaknesses.length > 0 && (
+              <p className="fine">
+                <strong>Team shared weaknesses:</strong>{" "}
+                {sharedWeaknesses
+                  .map(([t, n]) => `${t} (${n} Pokémon)`)
+                  .join(", ")}
+              </p>
+            )}
+            <div className="team-slots">
+              {rosterOrder.map((spId, idx) => {
+                const detail = data.rosterDetails?.find(
+                  (r) => r.speciesId === spId,
+                );
+                return (
+                  <div className="team-slot filled" key={spId}>
+                    <strong>
+                      #{idx + 1} {detail?.name || spId}
+                    </strong>
+                    {detail && (
+                      <>
+                        <span className="fine">{detail.types.join(" / ")}</span>
+                        <div className="move-pills">
+                          {detail.moves.map((m) => (
+                            <span className="move-pill" key={m}>
+                              {m}
+                            </span>
+                          ))}
+                        </div>
+                        {detail.matchup.weaknesses.length > 0 && (
+                          <span className="fine">
+                            Weak: {detail.matchup.weaknesses.map((w) => w.type).join(", ")}
+                          </span>
+                        )}
+                      </>
+                    )}
+                    <div className="actions">
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => setEditingSpeciesId(spId)}
+                      >
+                        Customize moves
+                      </button>
+                      {idx > 0 && (
+                        <button
+                          type="button"
+                          className="quiet"
+                          onClick={() => {
+                            const next = [...rosterOrder];
+                            [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                            setRosterOrder(next);
+                            setOrderDirty(true);
+                          }}
+                        >
+                          Move up
+                        </button>
+                      )}
+                      {idx < rosterOrder.length - 1 && (
+                        <button
+                          type="button"
+                          className="quiet"
+                          onClick={() => {
+                            const next = [...rosterOrder];
+                            [next[idx + 1], next[idx]] = [next[idx], next[idx + 1]];
+                            setRosterOrder(next);
+                            setOrderDirty(true);
+                          }}
+                        >
+                          Move down
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="quiet"
+                        onClick={() => {
+                          setRosterOrder(rosterOrder.filter((x) => x !== spId));
+                          setOrderDirty(true);
+                        }}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
             <button
-              className="secondary"
-              disabled={!roster.length || roster.length > 6}
+              disabled={
+                rosterOrder.length < minTeam || rosterOrder.length > maxTeam
+              }
               onClick={() =>
-                action("gym-leader/team", { speciesIds: roster }, "PATCH")
+                action(
+                  "gym-leader/team",
+                  {
+                    speciesIds: rosterOrder,
+                    expectedVersion: data.gym.teamVersion,
+                  },
+                  "PATCH",
+                )
               }
             >
-              Save gym team
+              Save gym team configuration
             </button>
+
+            <h3>Approved gym roster</h3>
+            <div className="capture-grid">
+              {(data.rosterDetails || []).map((r) => {
+                const inTeam = rosterOrder.includes(r.speciesId);
+                return (
+                  <div className="panel capture-card" key={r.speciesId}>
+                    <div className="card-top">
+                      <strong>{r.name}</strong>
+                      <span className="fine">{r.types.join(" / ")}</span>
+                    </div>
+                    <div className="move-pills">
+                      {r.moves.map((m) => (
+                        <span className="move-pill" key={m}>
+                          {m}
+                        </span>
+                      ))}
+                    </div>
+                    {r.matchup.weaknesses.length > 0 && (
+                      <span className="fine">
+                        Weak: {r.matchup.weaknesses.map((w) => w.type).join(", ")}
+                      </span>
+                    )}
+                    {r.matchup.resistances.length > 0 && (
+                      <span className="fine">
+                        Resists:{" "}
+                        {r.matchup.resistances.map((x) => x.type).join(", ")}
+                      </span>
+                    )}
+                    <div className="actions">
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={inTeam || rosterOrder.length >= maxTeam}
+                        onClick={() => {
+                          setRosterOrder([...rosterOrder, r.speciesId]);
+                          setOrderDirty(true);
+                        }}
+                      >
+                        {inTeam ? "In team" : "Add to team"}
+                      </button>
+                      <button
+                        type="button"
+                        className="quiet"
+                        onClick={() => setEditingSpeciesId(r.speciesId)}
+                      >
+                        Customize moves
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </section>
+
           <h2>Challenge queue</h2>
           {data.challenges.map((c) => (
             <div className="list-row" key={c.id}>
