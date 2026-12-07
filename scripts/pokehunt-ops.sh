@@ -15,6 +15,7 @@ PokéHunt Event-Day Operations CLI
 Usage: $0 <command> [options]
 
 Commands:
+  event-start                                 One-command event-day preflight, backup, gym readiness check, and launchd startup
   install-service [--public] [--sync-vercel]  Install & start macOS launchd user service (runs without Terminal)
   uninstall-service                           Stop & remove macOS launchd user service
   start                                       Start the launchd backend service
@@ -33,6 +34,51 @@ cmd="${1:-help}"
 shift || true
 
 case "$cmd" in
+  event-start)
+    echo "=== PokéHunt Event-Day Startup Workflow ==="
+    cd "$ROOT"
+    if [[ -f "$ROOT/.env" ]]; then
+      set -a
+      # shellcheck disable=SC1091
+      source "$ROOT/.env"
+      set +a
+    fi
+    for bin in node python3 psql pg_dump pg_restore cloudflared curl; do
+      command -v "$bin" >/dev/null 2>&1 && echo "[OK] Dependency: $bin" || { echo "[FAIL] Missing required tool: $bin" >&2; exit 1; }
+    done
+    "$0" preflight
+    echo "=== Checking Named Cloudflare Tunnel Configuration ==="
+    if [[ -n "${CLOUDFLARE_TUNNEL_NAME:-}" || -n "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]]; then
+      echo "[OK] Named tunnel configured: ${CLOUDFLARE_TUNNEL_NAME:-token-managed} (API=${MAC_API_TUNNEL_URL:-unset}, Battle=${MAC_BATTLE_TUNNEL_URL:-unset})"
+    else
+      echo "[WARN] CLOUDFLARE_TUNNEL_NAME is not set in .env (Named Tunnel recommended for event day)."
+    fi
+    echo "=== Checking Event Gym Readiness ==="
+    npx tsx --env-file=.env -e '
+      import { getGymReadinessOverview } from "./src/lib/gym-teams";
+      import { db } from "./src/lib/db";
+      (async () => {
+        const r = await getGymReadinessOverview();
+        console.log(`[GYMS] active=${r.totalGyms} | assignedLeaders=${r.totalAssignedLeaders} | readyLeaders=${r.readyLeaders} | eventReady=${r.eventReady}`);
+        for (const item of r.outstanding) console.log(`  [TODO] ${item}`);
+        await db.$disconnect();
+      })();
+    '
+    echo "=== Creating Pre-Event Backup ==="
+    "$0" backup
+    echo "=== Starting Supervised launchd Backend ==="
+    if [[ -n "${CLOUDFLARE_TUNNEL_NAME:-}" ]]; then
+      "$0" install-service --tunnel-name "$CLOUDFLARE_TUNNEL_NAME"
+    else
+      "$0" install-service "$@"
+    fi
+    sleep 4
+    "$0" health
+    if [[ -n "${MAC_API_TUNNEL_URL:-}" ]]; then
+      echo "=== Verifying Public HTTPS API ==="
+      curl -fsS "${MAC_API_TUNNEL_URL}/api/health" && echo "" || echo "[WARN] Public API health check failed"
+    fi
+    ;;
   install-service)
     mkdir -p "$HOME/Library/LaunchAgents" "$LOG_DIR"
     PYTHON_BIN="$(command -v python3)"

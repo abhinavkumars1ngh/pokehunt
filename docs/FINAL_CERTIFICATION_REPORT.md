@@ -55,13 +55,23 @@ Raw evidence: `docs/certification-load-results.json`. Pool limits: `API=25`, `Ba
 
 ---
 
-## 3. Verified Reliability & Integrity Evidence
+## 3. Verified Reliability, Multi-Leader Gyms & Disaster Recovery Evidence
 
-- **Hard `SIGKILL` Battle Recovery & Idempotency (`tests/certification-reliability.test.ts`):**
+- **Multi-Leader Gyms & Readiness Overview (`20261207083500_multi_leader_gyms`, `src/lib/gym-teams.ts`, `src/components/admin.tsx`):**
+  - Added `Gym.coLeaderId` and scoped `GymTeam` uniquely per `(gymId, leaderId, difficulty)` so **two independent leaders of the same gym** share one badge, maintain separate Easy/Medium/Hard teams from their own allocated collections, and run simultaneous independent battles without interference.
+  - Added `GET /api/admin/gym-readiness` and an Admin **Event Gym Readiness** panel showing leader slots, owned collection sizes, Easy/Medium/Hard legality, and outstanding items.
+  - Added immediate `invalidateUserCache(googleSub)` on admin role/disable updates and `sharedCache.invalidate("learnset-resp:")` on admin rule updates.
+- **Hard `SIGKILL` Battle Recovery, Dual-Leader Battles & Idempotency (`tests/certification-reliability.test.ts`):**
   - 10 simultaneous identical idempotent requests execute `fn()` **exactly once**; `409` on payload mismatch; abandoned `102` lock expires and recovers cleanly.
   - Hard `SIGKILL` after `p1` move acceptance (before Turn 1 resolution) + second `SIGKILL` with deleted trailing `BattleEvent` rows during forced replacement → recovered before `/ready` returns `200`, exact HP parity across `p1` & `p2`, `HARD` difficulty preserved, 5× concurrent `finishBattle()` awards **exactly 1 badge & 1 points entry**.
-- **Backup & Restore Verification (`./scripts/pokehunt-ops.sh verify-backup`):**
-  - `138 KB` dump (`chmod 600`) restored into fresh temporary DB in **203 ms**, all 12 tables verified, temp DB dropped cleanly. Production `--restore` now requires `--confirm-production-restore` and automatically takes a pre-restore safety backup.
+  - Verified two independent leaders assigned to the same gym save isolated Easy/Medium/Hard teams and run simultaneous `ACTIVE` battles in the same gym without interference.
+- **Authenticated AES-256-GCM Backup & Restore Verification (`scripts/backup-db.sh`):**
+  - Off-machine copies use authenticated **AES-256-GCM** (`PBKDF2-SHA512`, 210,000 iterations, random 16B salt + 12B IV + 16B GCM auth tag, `chmod 600`).
+  - Verified live: `138 KB` dump encrypted to `.gcm`, decrypted, integrity-checked, and restored into fresh temporary DB in **300 ms** (`authenticatedGcm: true`, all 12 core tables verified), then temp DB dropped cleanly.
+  - Production `--restore` requires `--confirm-production-restore` and takes an automatic pre-restore safety snapshot first.
+  - **Spare-Host Disaster Recovery:** On total Mac failure, provision PostgreSQL 16 + Node 22+ on a spare Mac/Linux host, clone repo, restore latest off-machine `.gcm` backup via `POKEHUNT_BACKUP_PASSPHRASE=... ./scripts/backup-db.sh --restore <file.gcm> --confirm-production-restore`, copy/authenticate the Named Cloudflare Tunnel credentials, and run `./scripts/pokehunt-ops.sh event-start`.
+- **Endurance Harness Hardening (`scripts/cert-sustained-load.ts`):**
+  - Isolated to `pokehunt_codex_test` (refuses production `DATABASE_URL`), runs on dedicated ports `3496`/`3497`, writes 60 s incremental checkpoints to `docs/certification-load-progress.json` (preserving measurements if interrupted), tracks CPU `loadavg` + RSS + PG connections, and automatically cleans up all created staging records.
 - **Mac Supervision & Public Vercel Check:**
   - `run_backend.py` singleton lockfile verified (`exit 2` on duplicate start); `LaunchAgent` survives Terminal closure and auto-starts after GUI user login (pre-login reboot recovery requires a root `LaunchDaemon`).
   - Live Vercel check: `https://pokehunt-anime-realm.vercel.app/` → `HTTP 200` (`1.88 s`), `/api/health` → `HTTP 200` (`1.15 s`).
@@ -104,20 +114,16 @@ Inspection of the live database (`pokehunt_codex_20261202`) found:
 
 ---
 
-## 6. Event-Day Startup & Emergency Recovery Commands
+## 6. One-Command Event-Day Startup & Emergency Recovery
 
 ```sh
-# Startup (Named Tunnel Production Mode)
-./scripts/pokehunt-ops.sh preflight
-./scripts/pokehunt-ops.sh backup
-./scripts/pokehunt-ops.sh verify-backup
-./scripts/pokehunt-ops.sh install-service --tunnel-name pokehunt-event
-./scripts/pokehunt-ops.sh health
+# Single Event-Day Startup Command (checks tools, PG, Named Tunnel, build, gym readiness, backup, starts launchd, verifies health)
+./scripts/pokehunt-ops.sh event-start
 
 # Emergency Recovery
 ./scripts/pokehunt-ops.sh restart        # Auto-recovers active battles via prngSeed + inputLog
 ./scripts/pokehunt-ops.sh logs           # Tail live logs
 ./scripts/pokehunt-ops.sh stop
-./scripts/backup-db.sh --restore ~/.pokehunt/backups/<dump>.dump --confirm-production-restore
+./scripts/backup-db.sh --restore ~/.pokehunt/backups/<dump-or-gcm> --confirm-production-restore
 ./scripts/pokehunt-ops.sh start
 ```

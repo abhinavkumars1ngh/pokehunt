@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { writeFile } from "node:fs/promises";
+import os from "node:os";
 import { encode } from "next-auth/jwt";
 import { SignJWT } from "jose";
 import { WebSocket } from "ws";
@@ -451,6 +452,7 @@ async function runTier(
   let workerPeakRss = 0;
   let workerEndRss = 0;
   let workerMaxElLag = 0;
+  let maxCpuLoad1m = 0;
   let sampleCount = 0;
 
   const sampleOnce = async () => {
@@ -460,6 +462,8 @@ async function runTier(
         fetch(`${BATTLE_HTTP}/health`).then((r) => r.json()),
       ]);
       sampleCount++;
+      const load1m = Math.round(os.loadavg()[0] * 100) / 100;
+      if (load1m > maxCpuLoad1m) maxCpuLoad1m = load1m;
       pgMaxConn = pool.maxConnections;
       lastPgByApp = pool.byApp ?? [];
       if (pool.instanceTotal > maxPgInstance) maxPgInstance = pool.instanceTotal;
@@ -469,6 +473,34 @@ async function runTier(
       if (wh.rssMb && wh.rssMb > workerPeakRss) workerPeakRss = wh.rssMb;
       if (wh.rssMb) workerEndRss = wh.rssMb;
       if (wh.eventLoopLagP95Ms > workerMaxElLag) workerMaxElLag = wh.eventLoopLagP95Ms;
+      // Incremental checkpoint every 12 samples (~60s) so interrupted 30m/2h soak runs never lose data
+      if (sampleCount % 12 === 0) {
+        await writeFile(
+          "docs/certification-load-progress.json",
+          JSON.stringify(
+            {
+              updatedAt: new Date().toISOString(),
+              label,
+              mode,
+              elapsedSamples: sampleCount,
+              httpRequests: httpLatencies.length,
+              httpP95Ms: pct(httpLatencies, 0.95),
+              statusCounts,
+              turnsResolved,
+              battlesCompleted,
+              hpDivergences,
+              wsErrors,
+              maxPgInstance,
+              workerPeakRssMb: workerPeakRss,
+              workerCurrentRssMb: workerEndRss,
+              workerMaxElLagP95Ms: workerMaxElLag,
+              maxCpuLoad1m,
+            },
+            null,
+            2,
+          ) + "\n",
+        ).catch(() => {});
+      }
     } catch {}
   };
 
@@ -515,6 +547,21 @@ async function runTier(
       avgBytes,
     };
   }
+
+  // Safe cleanup of all staging test records created by this run
+  const userIds = users.map((u) => u.id);
+  const gymIds = gyms.map((g) => g.id);
+  await db.battleEvent.deleteMany({ where: { battle: { gymId: { in: gymIds } } } }).catch(() => {});
+  await db.battleAction.deleteMany({ where: { battle: { gymId: { in: gymIds } } } }).catch(() => {});
+  await db.userBadge.deleteMany({ where: { gymId: { in: gymIds } } }).catch(() => {});
+  await db.battle.deleteMany({ where: { gymId: { in: gymIds } } }).catch(() => {});
+  await db.challenge.deleteMany({ where: { gymId: { in: gymIds } } }).catch(() => {});
+  await db.gym.deleteMany({ where: { id: { in: gymIds } } }).catch(() => {});
+  await db.capture.deleteMany({ where: { userId: { in: userIds } } }).catch(() => {});
+  await db.points.deleteMany({ where: { userId: { in: userIds } } }).catch(() => {});
+  await db.idempotencyRecord.deleteMany({ where: { userId: { in: userIds } } }).catch(() => {});
+  await db.encounter.deleteMany({ where: { createdBy: users[0].id } }).catch(() => {});
+  await db.user.deleteMany({ where: { id: { in: userIds } } }).catch(() => {});
 
   return {
     label,

@@ -235,9 +235,9 @@ export async function ensureGymDifficultyTeams(
 ) {
   for (const difficulty of GYM_DIFFICULTIES) {
     await tx.gymTeam.upsert({
-      where: { gymId_difficulty: { gymId, difficulty } },
+      where: { gymId_leaderId_difficulty: { gymId, leaderId, difficulty } },
       create: { gymId, leaderId, difficulty },
-      update: { leaderId },
+      update: {},
     });
   }
 }
@@ -256,12 +256,19 @@ export async function saveGymDifficultyTeam(
 ) {
   return db.$transaction(
     async (tx) => {
-      const gym = await tx.gym.findUnique({ where: { leaderId } });
+      const gym = await tx.gym.findFirst({
+        where: {
+          deletedAt: null,
+          OR: [{ leaderId }, { coLeaderId: leaderId }],
+        },
+      });
       ensure(gym && !gym.deletedAt, "No gym is assigned to your account.", 404);
       await ensureGymDifficultyTeams(gym.id, leaderId, tx);
 
       const teamLookup = await tx.gymTeam.findUniqueOrThrow({
-        where: { gymId_difficulty: { gymId: gym.id, difficulty } },
+        where: {
+          gymId_leaderId_difficulty: { gymId: gym.id, leaderId, difficulty },
+        },
       });
       await tx.$queryRaw`SELECT id FROM "GymTeam" WHERE id=${teamLookup.id} FOR UPDATE`;
       const team = await tx.gymTeam.findUniqueOrThrow({
@@ -394,10 +401,17 @@ export async function updateGymDifficultyMemberMoveset(
 ) {
   return db.$transaction(
     async (tx) => {
-      const gym = await tx.gym.findUnique({ where: { leaderId } });
+      const gym = await tx.gym.findFirst({
+        where: {
+          deletedAt: null,
+          OR: [{ leaderId }, { coLeaderId: leaderId }],
+        },
+      });
       ensure(gym && !gym.deletedAt, "No gym is assigned to your account.", 404);
       const teamLookup = await tx.gymTeam.findUnique({
-        where: { gymId_difficulty: { gymId: gym.id, difficulty } },
+        where: {
+          gymId_leaderId_difficulty: { gymId: gym.id, leaderId, difficulty },
+        },
       });
       ensure(teamLookup, `${difficulty} team not found.`, 404);
       await tx.$queryRaw`SELECT id FROM "GymTeam" WHERE id=${teamLookup.id} FOR UPDATE`;
@@ -493,10 +507,17 @@ export async function resetGymDifficultyTeamMovesets(
   };
   return db.$transaction(
     async (tx) => {
-      const gym = await tx.gym.findUnique({ where: { leaderId } });
+      const gym = await tx.gym.findFirst({
+        where: {
+          deletedAt: null,
+          OR: [{ leaderId }, { coLeaderId: leaderId }],
+        },
+      });
       ensure(gym && !gym.deletedAt, "No gym is assigned to your account.", 404);
       const team = await tx.gymTeam.findUnique({
-        where: { gymId_difficulty: { gymId: gym.id, difficulty } },
+        where: {
+          gymId_leaderId_difficulty: { gymId: gym.id, leaderId, difficulty },
+        },
         include: { members: { orderBy: { position: "asc" }, include: { capture: true } } },
       });
       ensure(team && team.members.length > 0, "Configure Pokémon in this team first.", 400);
@@ -543,7 +564,7 @@ export async function getLeaderDifficultyTeamsSummary(
 ) {
   await ensureGymDifficultyTeams(gymId, leaderId);
   const teams = await db.gymTeam.findMany({
-    where: { gymId },
+    where: { gymId, leaderId },
     include: {
       members: {
         orderBy: { position: "asc" },
@@ -634,4 +655,161 @@ export async function getLeaderDifficultyTeamsSummary(
   }
 
   return result;
+}
+
+export async function getGymReadinessOverview() {
+  const [event, gyms, leaderUsers] = await Promise.all([
+    db.event.findUnique({ where: { id: "campus" } }),
+    db.gym.findMany({
+      where: { deletedAt: null },
+      orderBy: { name: "asc" },
+      select: {
+        id: true,
+        name: true,
+        type: true,
+        badgeName: true,
+        available: true,
+        leaderId: true,
+        coLeaderId: true,
+        roster: true,
+      },
+    }),
+    db.user.findMany({
+      where: { role: { in: ["GYM_LEADER", "ADMIN"] }, disabled: false },
+      select: { id: true, name: true, email: true, role: true },
+    }),
+  ]);
+  const rules = extractEventRules(event);
+  const userMap = new Map(leaderUsers.map((u) => [u.id, u]));
+
+  const assignedIds = Array.from(
+    new Set(
+      gyms.flatMap((g) => [g.leaderId, g.coLeaderId].filter(Boolean) as string[]),
+    ),
+  );
+  const [captureCounts, allGymTeams] = assignedIds.length
+    ? await Promise.all([
+        db.capture.groupBy({
+          by: ["userId"],
+          where: { userId: { in: assignedIds }, revokedAt: null },
+          _count: { _all: true },
+        }),
+        db.gymTeam.findMany({
+          where: { leaderId: { in: assignedIds } },
+          include: {
+            members: {
+              orderBy: { position: "asc" },
+              include: { capture: true },
+            },
+          },
+        }),
+      ])
+    : [[], []];
+
+  const capCountMap = new Map(captureCounts.map((c) => [c.userId, c._count._all]));
+  const teamsByLeader = new Map<string, typeof allGymTeams>();
+  for (const t of allGymTeams) {
+    const list = teamsByLeader.get(t.leaderId) ?? [];
+    list.push(t);
+    teamsByLeader.set(t.leaderId, list);
+  }
+
+  const summarizeLeader = (gymId: string, uid: string | null) => {
+    if (!uid) return null;
+    const u = userMap.get(uid);
+    const teams = (teamsByLeader.get(uid) ?? []).filter((t) => t.gymId === gymId);
+    const difficulties: Record<
+      GymDifficulty,
+      { configured: boolean; count: number; valid: boolean }
+    > = {
+      EASY: { configured: false, count: 0, valid: false },
+      MEDIUM: { configured: false, count: 0, valid: false },
+      HARD: { configured: false, count: 0, valid: false },
+    };
+    for (const diff of GYM_DIFFICULTIES) {
+      const t = teams.find((x) => x.difficulty === diff);
+      const activeMembers = (t?.members ?? []).filter(
+        (m) => m.capture.userId === uid && m.capture.revokedAt === null,
+      );
+      let valid = false;
+      if (activeMembers.length >= rules.minTeam && activeMembers.length <= rules.maxTeam) {
+        try {
+          validateTeamWithRules(
+            activeMembers.map((m) => m.set as unknown as PokemonSet),
+            rules,
+          );
+          valid = true;
+        } catch {
+          valid = false;
+        }
+      }
+      difficulties[diff] = {
+        configured: activeMembers.length > 0,
+        count: activeMembers.length,
+        valid,
+      };
+    }
+    const ready =
+      difficulties.EASY.valid &&
+      difficulties.MEDIUM.valid &&
+      difficulties.HARD.valid;
+    return {
+      id: uid,
+      name: u?.name ?? "Unknown",
+      email: u?.email ?? "",
+      collectionSize: capCountMap.get(uid) ?? 0,
+      difficulties,
+      ready,
+    };
+  };
+
+  const gymReports = gyms.map((g) => {
+    const primary = summarizeLeader(g.id, g.leaderId);
+    const secondary = summarizeLeader(g.id, g.coLeaderId);
+    const issues: string[] = [];
+    if (!primary) issues.push("Missing primary gym leader");
+    else if (!primary.ready) issues.push(`Primary leader (${primary.name}) needs valid Easy/Medium/Hard teams`);
+    if (!secondary) issues.push("Missing co-leader (2nd leader slot)");
+    else if (!secondary.ready) issues.push(`Co-leader (${secondary.name}) needs valid Easy/Medium/Hard teams`);
+    return {
+      id: g.id,
+      name: g.name,
+      type: g.type,
+      badgeName: g.badgeName,
+      available: g.available,
+      primaryLeader: primary,
+      coLeader: secondary,
+      ready: issues.length === 0,
+      issues,
+    };
+  });
+
+  const outstanding: string[] = [];
+  if (gyms.length < 8) {
+    outstanding.push(`Only ${gyms.length} active gym(s) configured (expected 8 regular gyms + 6–7 duo gyms = 14–15 total).`);
+  }
+  const totalAssignedLeaders = gymReports.reduce(
+    (sum, g) => sum + (g.primaryLeader ? 1 : 0) + (g.coLeader ? 1 : 0),
+    0,
+  );
+  const readyLeaders = gymReports.reduce(
+    (sum, g) => sum + (g.primaryLeader?.ready ? 1 : 0) + (g.coLeader?.ready ? 1 : 0),
+    0,
+  );
+  if (totalAssignedLeaders < 16) {
+    outstanding.push(`Only ${totalAssignedLeaders} leader slots assigned (16 needed for 8 regular gyms, 28–30 with additional duos).`);
+  }
+  if (readyLeaders < totalAssignedLeaders) {
+    outstanding.push(`${totalAssignedLeaders - readyLeaders} assigned leader(s) still need valid Easy/Medium/Hard teams.`);
+  }
+
+  return {
+    totalGyms: gyms.length,
+    totalAssignedLeaders,
+    readyLeaders,
+    availableLeaderAccounts: leaderUsers.filter((u) => u.role === "GYM_LEADER").length,
+    gyms: gymReports,
+    outstanding,
+    eventReady: gyms.length >= 8 && totalAssignedLeaders >= 16 && readyLeaders === totalAssignedLeaders && outstanding.length === 0,
+  };
 }

@@ -108,7 +108,13 @@ async function main() {
     // Ensure EASY, MEDIUM, HARD GymTeam rows exist without overwriting existing configurations
     for (const difficulty of ["EASY", "MEDIUM", "HARD"] as const) {
       const existingTeam = await db.gymTeam.findUnique({
-        where: { gymId_difficulty: { gymId: gym.id, difficulty } },
+        where: {
+          gymId_leaderId_difficulty: {
+            gymId: gym.id,
+            leaderId: gym.leaderId,
+            difficulty,
+          },
+        },
         include: { members: true },
       });
       if (!existingTeam) {

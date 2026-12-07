@@ -184,6 +184,7 @@ model Gym {
   description String
   badgeName String
   leaderId String? @unique
+  coLeaderId String? @unique
   available Boolean @default(false)
   roster String[]
   team Json
@@ -207,7 +208,7 @@ model GymTeam {
   createdAt DateTime @default(now())
   gym Gym @relation(fields:[gymId], references:[id], onDelete:Cascade)
   members GymTeamMember[]
-  @@unique([gymId,difficulty])
+  @@unique([gymId,leaderId,difficulty])
   @@index([leaderId,difficulty])
 }
 model GymTeamMember {

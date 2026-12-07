@@ -47,6 +47,7 @@ type Overview = {
     name: string;
     type: string;
     leaderId: string | null;
+    coLeaderId?: string | null;
     description: string; badgeName: string;
     roster: string[];
   }[];
@@ -74,6 +75,7 @@ export function Admin() {
   const [gymEdit, setGymEdit] = useState("");
   const [gymType, setGymType] = useState("Electric");
   const [leader, setLeader] = useState("");
+  const [coLeader, setCoLeader] = useState("");
   const [roster, setRoster] = useState("pikachu");
   const [description,setDescription] = useState("");
   const [badge,setBadge] = useState("");
@@ -81,7 +83,7 @@ export function Admin() {
   function selectGym(id:string) {
     const g = data?.gyms.find(g=>g.id===id);
     setGymEdit(id); setGymName(g?.name || ""); setGymType(g?.type || "Electric");
-    setLeader(g?.leaderId || ""); setRoster(g?.roster.join(",") || "pikachu");
+    setLeader(g?.leaderId || ""); setCoLeader(g?.coLeaderId || ""); setRoster(g?.roster.join(",") || "pikachu");
     setDescription(g?.description || ""); setBadge(g?.badgeName || ""); setPick("");
   }
   const [editingPlayer,setEditingPlayer] = useState("");
@@ -770,6 +772,8 @@ export function Admin() {
             </section>
           )}
           {tab === "gyms" && (
+            <>
+            <GymReadinessPanel />
             <form
               className="panel"
               onSubmit={(e) => {
@@ -791,6 +795,7 @@ export function Admin() {
                     description,
                     badgeName: badge.trim() || `${gymName.trim().slice(0,44)} Badge`,
                     leaderId: leader || null,
+                    coLeaderId: coLeader || null,
                     roster: ids,
                   },
                 ).then(ok => {if (ok) {if (!gymEdit) selectGym(""); else {setRoster(ids.join(","));setPick("");} setMessage(gymEdit ? "Gym updated." : "Gym created.");}});
@@ -828,14 +833,30 @@ export function Admin() {
               <label>Description<input value={description} maxLength={300} onChange={e=>setDescription(e.target.value)} /></label>
               <label>Badge name<input value={badge} placeholder={gymName+" Badge"} maxLength={50} onChange={e=>setBadge(e.target.value)} /></label>
               <label>
-                Gym Leader
+                Primary Gym Leader
                 <select
                   value={leader}
                   onChange={(e) => setLeader(e.target.value)}
                 >
                   <option value="">Assign later</option>
                   {data.users
-                    .filter((u) => ["GYM_LEADER","ADMIN"].includes(u.role) && !u.disabled && !data.gyms.some(g=>g.id!==gymEdit && g.leaderId===u.id))
+                    .filter((u) => ["GYM_LEADER","ADMIN"].includes(u.role) && !u.disabled && u.id !== coLeader && !data.gyms.some(g=>g.id!==gymEdit && (g.leaderId===u.id || g.coLeaderId===u.id)))
+                    .map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label>
+                Co-Leader (2nd Independent Leader)
+                <select
+                  value={coLeader}
+                  onChange={(e) => setCoLeader(e.target.value)}
+                >
+                  <option value="">None / assign later</option>
+                  {data.users
+                    .filter((u) => ["GYM_LEADER","ADMIN"].includes(u.role) && !u.disabled && u.id !== leader && !data.gyms.some(g=>g.id!==gymEdit && (g.leaderId===u.id || g.coLeaderId===u.id)))
                     .map((u) => (
                       <option key={u.id} value={u.id}>
                         {u.name}
@@ -871,6 +892,7 @@ export function Admin() {
                 <button type="button" className="secondary" key={g.id} onClick={()=>selectGym(g.id)}>Edit {g.name}</button>
               ))}
             </form>
+            </>
           )}
           {tab === "allocations" && (
             <LeaderAllocations
@@ -1445,5 +1467,82 @@ function LiveMetrics() {
         </div>
       </div>
     </div>
+  );
+}
+
+type LeaderReadiness = {
+  id: string;
+  name: string;
+  email: string;
+  collectionSize: number;
+  ready: boolean;
+  difficulties: Record<
+    "EASY" | "MEDIUM" | "HARD",
+    { configured: boolean; count: number; valid: boolean }
+  >;
+};
+
+type GymReadinessData = {
+  totalGyms: number;
+  totalAssignedLeaders: number;
+  readyLeaders: number;
+  availableLeaderAccounts: number;
+  eventReady: boolean;
+  outstanding: string[];
+  gyms: {
+    id: string;
+    name: string;
+    type: string;
+    badgeName: string;
+    available: boolean;
+    ready: boolean;
+    issues: string[];
+    primaryLeader: LeaderReadiness | null;
+    coLeader: LeaderReadiness | null;
+  }[];
+};
+
+function GymReadinessPanel() {
+  const [r, setR] = useState<GymReadinessData | null>(null);
+  const refresh = () => api<GymReadinessData>("admin/gym-readiness").then(setR).catch(() => {});
+  useEffect(() => {
+    void refresh();
+  }, []);
+  if (!r) return null;
+  const renderSlot = (label: string, l: LeaderReadiness | null) => {
+    if (!l) return <span className="fine">{label}: Unassigned</span>;
+    const d = l.difficulties;
+    return (
+      <span className="fine">
+        {label}: <strong>{l.name}</strong> ({l.collectionSize} Pokémon · E:{d.EASY.valid ? "✓" : `${d.EASY.count}`} / M:{d.MEDIUM.valid ? "✓" : `${d.MEDIUM.count}`} / H:{d.HARD.valid ? "✓" : `${d.HARD.count}`})
+      </span>
+    );
+  };
+  return (
+    <section className="panel" style={{ marginBottom: 16 }}>
+      <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+        <h3>
+          Event Gym Readiness ({r.totalGyms} gyms · {r.readyLeaders}/{r.totalAssignedLeaders} leaders ready · {r.availableLeaderAccounts} leader accounts)
+        </h3>
+        <button type="button" className="secondary" onClick={refresh}>Refresh</button>
+      </div>
+      {r.outstanding.length > 0 && (
+        <ul style={{ margin: "6px 0 10px 18px" }}>
+          {r.outstanding.map((o) => <li key={o}>{o}</li>)}
+        </ul>
+      )}
+      {r.gyms.length > 0 && (
+        <div className="capture-grid">
+          {r.gyms.map((g) => (
+            <div key={g.id} className="panel capture-card">
+              <span className="eyebrow">{g.type.toUpperCase()} · {g.ready ? "READY" : "INCOMPLETE"}</span>
+              <strong>{g.name}</strong>
+              {renderSlot("Leader 1", g.primaryLeader)}
+              {renderSlot("Leader 2", g.coLeader)}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }

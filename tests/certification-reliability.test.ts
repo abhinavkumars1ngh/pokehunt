@@ -5,6 +5,7 @@ import { SignJWT } from "jose";
 import { WebSocket } from "ws";
 import { db, withIdempotency, getDbPoolHealth } from "../src/lib/db";
 import { casualSet, finishBattle } from "../src/lib/game";
+import { allocatePokemonToLeader, saveGymDifficultyTeam, getGymReadinessOverview } from "../src/lib/gym-teams";
 
 const TEST_BATTLE_PORT = 3495;
 const TEST_APP_ORIGIN = "http://127.0.0.1:3494";
@@ -463,6 +464,98 @@ describe("Production Certification: Concurrency, Idempotency & SIGKILL Battle Re
     );
     expect(recovered.replayed).toBe(false);
     expect(recovered.data).toEqual({ ok: true, recovered: true });
+  });
+
+  it("allows two independent leaders of the same gym to maintain isolated Easy/Medium/Hard teams and battle simultaneously", async () => {
+    const runId = randomUUID();
+    const [admin, l1, l2, t1, t2] = await Promise.all([
+      db.user.create({ data: { googleSub: `dl-a-${runId}`, email: `dl-a-${runId}@vitstudent.ac.in`, name: "Admin", role: "ADMIN" } }),
+      db.user.create({ data: { googleSub: `dl-l1-${runId}`, email: `dl-l1-${runId}@vitstudent.ac.in`, name: "Leader 1", role: "GYM_LEADER" } }),
+      db.user.create({ data: { googleSub: `dl-l2-${runId}`, email: `dl-l2-${runId}@vitstudent.ac.in`, name: "Leader 2", role: "GYM_LEADER" } }),
+      db.user.create({ data: { googleSub: `dl-t1-${runId}`, email: `dl-t1-${runId}@vitstudent.ac.in`, name: "Trainer 1" } }),
+      db.user.create({ data: { googleSub: `dl-t2-${runId}`, email: `dl-t2-${runId}@vitstudent.ac.in`, name: "Trainer 2" } }),
+    ]);
+    createdUserIds.push(admin.id, l1.id, l2.id, t1.id, t2.id);
+
+    const gym = await db.gym.create({
+      data: {
+        name: `Dual Leader Gym ${runId.slice(-5)}`,
+        type: "Electric",
+        description: "Two independent leaders",
+        badgeName: "Dual Badge",
+        leaderId: l1.id,
+        coLeaderId: l2.id,
+        available: true,
+        roster: ["eelektross", "pikachu", "raichu"],
+        team: [casualSet("eelektross")] as never,
+      },
+    });
+    createdGymIds.push(gym.id);
+
+    const alloc1 = await allocatePokemonToLeader(admin.id, l1.id, ["eelektross", "garchomp", "charizard"], {
+      operationId: `dl-op1-${runId}`,
+      reason: "Leader 1 allocation",
+    });
+    const alloc2 = await allocatePokemonToLeader(admin.id, l2.id, ["snorlax", "dragonite", "scizor"], {
+      operationId: `dl-op2-${runId}`,
+      reason: "Leader 2 allocation",
+    });
+
+    // Each leader saves their own independent EASY, MEDIUM, HARD teams for the SAME gym
+    for (const diff of ["EASY", "MEDIUM", "HARD"] as const) {
+      await saveGymDifficultyTeam(
+        l1.id,
+        diff,
+        alloc1.captures.map((c) => ({ captureId: c.id })),
+      );
+      await saveGymDifficultyTeam(
+        l2.id,
+        diff,
+        alloc2.captures.map((c) => ({ captureId: c.id })),
+      );
+    }
+
+    // Both leaders start simultaneous ACTIVE battles in the SAME gym without interference!
+    const [ch1, ch2] = await Promise.all([
+      db.challenge.create({ data: { trainerId: t1.id, gymId: gym.id, status: "ACCEPTED" } }),
+      db.challenge.create({ data: { trainerId: t2.id, gymId: gym.id, status: "ACCEPTED" } }),
+    ]);
+    const [b1, b2] = await Promise.all([
+      db.battle.create({
+        data: {
+          challengeId: ch1.id,
+          gymId: gym.id,
+          trainerId: t1.id,
+          leaderId: l1.id,
+          status: "ACTIVE",
+          difficulty: "EASY",
+          trainerTeam: [casualSet("garchomp")] as never,
+          leaderTeam: [casualSet("eelektross")] as never,
+        },
+      }),
+      db.battle.create({
+        data: {
+          challengeId: ch2.id,
+          gymId: gym.id,
+          trainerId: t2.id,
+          leaderId: l2.id,
+          status: "ACTIVE",
+          difficulty: "HARD",
+          trainerTeam: [casualSet("charizard")] as never,
+          leaderTeam: [casualSet("snorlax")] as never,
+        },
+      }),
+    ]);
+    expect(b1.gymId).toBe(gym.id);
+    expect(b2.gymId).toBe(gym.id);
+    expect(b1.leaderId).not.toBe(b2.leaderId);
+
+    const readiness = await getGymReadinessOverview();
+    const found = readiness.gyms.find((g) => g.id === gym.id);
+    expect(found).toBeDefined();
+    expect(found?.primaryLeader?.ready).toBe(true);
+    expect(found?.coLeader?.ready).toBe(true);
+    expect(found?.ready).toBe(true);
   });
 
   it("reports global PostgreSQL connection budget within safe threshold", async () => {

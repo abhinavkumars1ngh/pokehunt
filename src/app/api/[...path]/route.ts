@@ -18,6 +18,7 @@ import {
 } from "@/lib/db";
 import {
   currentUser,
+  invalidateUserCache,
   requireRole,
   sameOrigin,
   rateLimit,
@@ -57,6 +58,7 @@ import {
 import {
   allocatePokemonToLeader,
   getLeaderDifficultyTeamsSummary,
+  getGymReadinessOverview,
   resetGymDifficultyTeamMovesets,
   revokeAdminAllocation,
   saveGymDifficultyTeam,
@@ -537,11 +539,21 @@ async function handle(req: NextRequest) {
               where: { id: path[1] },
             });
             ensure(
-              gym.available && gym.leaderId,
+              gym.available && (gym.leaderId || gym.coLeaderId),
               "This Gym Leader is unavailable.",
             );
-            ensure(body.code === gymEntryCode(gym.id, gym.leaderId!), "Ask the gym leader for the current six-digit code.", 403);
-            ensure(gym.leaderId !== user.id, "You cannot challenge yourself.");
+            const validCodes = [gym.leaderId, gym.coLeaderId]
+              .filter(Boolean)
+              .map((lid) => gymEntryCode(gym.id, lid!));
+            ensure(
+              validCodes.includes(String(body.code ?? "")),
+              "Ask the gym leader for the current six-digit code.",
+              403,
+            );
+            ensure(
+              gym.leaderId !== user.id && gym.coLeaderId !== user.id,
+              "You cannot challenge yourself.",
+            );
             const team = await tx.team.findFirst({
               where: { userId: user.id, active: true },
               include: { members: true },
@@ -595,7 +607,12 @@ async function handle(req: NextRequest) {
       );
     if (path[0] === "gym-leader") {
       requireRole(user, "GYM_LEADER", "ADMIN");
-      const gym = await db.gym.findUnique({ where: { leaderId: user.id } });
+      const gym = await db.gym.findFirst({
+        where: {
+          deletedAt: null,
+          OR: [{ leaderId: user.id }, { coLeaderId: user.id }],
+        },
+      });
       ensure(gym, "No gym is assigned to your account.", 404);
       if (route === "gym-leader/dashboard") {
         const [event, captures, poolEntries, battleHistory] = await Promise.all([
@@ -866,7 +883,8 @@ async function handle(req: NextRequest) {
               where: { id: gym.id },
             });
             ensure(
-              freshGym.leaderId === user.id && freshGym.available,
+              (freshGym.leaderId === user.id || freshGym.coLeaderId === user.id) &&
+                freshGym.available,
               "Gym is unavailable.",
             );
             const trainer = await tx.user.findUniqueOrThrow({
@@ -902,8 +920,9 @@ async function handle(req: NextRequest) {
 
             const savedDifficultyTeam = await tx.gymTeam.findUnique({
               where: {
-                gymId_difficulty: {
+                gymId_leaderId_difficulty: {
                   gymId: freshGym.id,
+                  leaderId: user.id,
                   difficulty: chosenDifficulty,
                 },
               },
@@ -1128,6 +1147,9 @@ async function handle(req: NextRequest) {
         const captureId = id.parse(path[2]);
         const reason = z.string().trim().min(5).max(300).parse(body.reason);
         return json(await revokeAdminAllocation(user.id, captureId, reason));
+      }
+      if (route === "admin/gym-readiness" && method === "GET") {
+        return json(await getGymReadinessOverview());
       }
       if (route === "admin/metrics" && method === "GET") {
         const payload = await sharedCache.getOrLoad("admin:metrics", 3000, async () => {
@@ -1482,21 +1504,30 @@ async function handle(req: NextRequest) {
           data.id !== user.id,
           "You cannot change your own administrator access.",
         );
-        return json(
-          await transaction(async (tx) => {
-            await audit(tx, "user.update", data.id);
-            if (data.role !== "GYM_LEADER" || data.disabled)
-              await tx.gym.updateMany({
-                where: { leaderId: data.id },
-                data: { available: false, leaderId: null },
-              });
-            return tx.user.update({
-              where: { id: data.id },
-              data: { role: data.role, disabled: data.disabled },
-              select: { id: true, role: true, disabled: true },
+        const updatedUser = await transaction(async (tx) => {
+          await audit(tx, "user.update", data.id);
+          if (data.role !== "GYM_LEADER" || data.disabled) {
+            await tx.gym.updateMany({
+              where: { leaderId: data.id },
+              data: { available: false, leaderId: null },
             });
-          }),
-        );
+            await tx.gym.updateMany({
+              where: { coLeaderId: data.id },
+              data: { coLeaderId: null },
+            });
+          }
+          return tx.user.update({
+            where: { id: data.id },
+            data: { role: data.role, disabled: data.disabled },
+            select: { id: true, googleSub: true, role: true, disabled: true },
+          });
+        });
+        invalidateUserCache(updatedUser.googleSub);
+        return json({
+          id: updatedUser.id,
+          role: updatedUser.role,
+          disabled: updatedUser.disabled,
+        });
       }
       if (route === "admin/encounters" && method === "POST") {
         const data = z
@@ -1575,7 +1606,7 @@ async function handle(req: NextRequest) {
         return json(await transaction(async tx => {
           const gymId = path[2];
           ensure(!await tx.battle.count({where:{gymId,status:{in:["QUEUED","ACTIVE"]}}}), "Finish the current battle before deleting this gym.");
-          await tx.gym.update({where:{id:gymId,deletedAt:null},data:{deletedAt:new Date(),available:false,leaderId:null}});
+          await tx.gym.update({where:{id:gymId,deletedAt:null},data:{deletedAt:new Date(),available:false,leaderId:null,coLeaderId:null}});
           await tx.challenge.updateMany({where:{gymId,status:"PENDING"},data:{status:"DECLINED"}});
           await audit(tx,"gym.delete",gymId);
           return {ok:true};
@@ -1589,16 +1620,23 @@ async function handle(req: NextRequest) {
             description: z.string().max(300),
             badgeName: z.string().min(2).max(50),
             leaderId: id.nullable(),
+            coLeaderId: id.nullable().optional(),
             roster: z.array(id).min(1).max(12),
           })
           .parse(body);
-        if (input.leaderId) {
-          const leader = await db.user.findUnique({
-            where: { id: input.leaderId },
+        const coLeaderId = input.coLeaderId ?? null;
+        ensure(
+          !input.leaderId || !coLeaderId || input.leaderId !== coLeaderId,
+          "Primary leader and co-leader must be two different accounts.",
+        );
+        for (const lid of [input.leaderId, coLeaderId]) {
+          if (!lid) continue;
+          const assignedLeader = await db.user.findUnique({
+            where: { id: lid },
           });
           ensure(
-            leader && ["GYM_LEADER","ADMIN"].includes(leader.role) && !leader.disabled,
-            "Assign an active Gym Leader.",
+            assignedLeader && ["GYM_LEADER","ADMIN"].includes(assignedLeader.role) && !assignedLeader.disabled,
+            "Assign active Gym Leader accounts.",
           );
         }
         ensure(new Set(input.roster).size === input.roster.length, "Choose distinct Pokémon.");
@@ -1608,6 +1646,15 @@ async function handle(req: NextRequest) {
         for (const set of allSets) validateTeamWithRules([set], { ...rules, minTeam: 1, maxTeam: 6 });
         const sets = allSets.slice(0, Math.min(6, rules.maxTeam));
         validateTeamWithRules(sets, rules);
+        const gymData = {
+          name: input.name,
+          type: input.type,
+          description: input.description,
+          badgeName: input.badgeName,
+          leaderId: input.leaderId,
+          coLeaderId,
+          roster: input.roster,
+        };
         return json(
           await transaction(async (tx) => {
             const previous = path[2] ? await tx.gym.findUniqueOrThrow({where:{id:path[2],deletedAt:null}}) : null;
@@ -1615,10 +1662,11 @@ async function handle(req: NextRequest) {
             const gym = path[2]
               ? await tx.gym.update({
                   where: { id: path[2] },
-                  data: { ...input, ...(rosterChanged ? {team: asJson(sets)} : {}), ...(previous?.leaderId !== input.leaderId ? {available:false} : {}) },
+                  data: { ...gymData, ...(rosterChanged ? {team: asJson(sets)} : {}), ...(previous?.leaderId !== input.leaderId ? {available:false} : {}) },
                 })
-              : await tx.gym.create({ data: { ...input, team: asJson(sets) } });
+              : await tx.gym.create({ data: { ...gymData, team: asJson(sets) } });
             await audit(tx, path[2] ? "gym.update" : "gym.create", gym.id);
+            sharedCache.invalidate("gyms:");
             return gym;
           }),
         );
