@@ -4,6 +4,7 @@ const MAX_LATENCY_SAMPLES = 1000;
 
 class MetricsRegistry {
   private latencies: number[] = [];
+  private routeLatencies = new Map<string, number[]>();
   private statusCounts: Record<string, number> = {};
   private routeCounts: Record<string, number> = {};
   private totalRequests = 0;
@@ -28,6 +29,17 @@ class MetricsRegistry {
       this.latencies.shift();
     }
     this.latencies.push(durationMs);
+    let rArr = this.routeLatencies.get(route);
+    if (!rArr) {
+      if (this.routeLatencies.size >= 60) {
+        const oldest = this.routeLatencies.keys().next().value;
+        if (oldest !== undefined) this.routeLatencies.delete(oldest);
+      }
+      rArr = [];
+      this.routeLatencies.set(route, rArr);
+    }
+    if (rArr.length >= 250) rArr.shift();
+    rArr.push(durationMs);
   }
 
   recordCacheHit() {
@@ -80,6 +92,27 @@ class MetricsRegistry {
       topRoutes: Object.entries(this.routeCounts)
         .sort((a, b) => b[1] - a[1])
         .slice(0, 12),
+      routeLatencyMs: Object.fromEntries(
+        Array.from(this.routeLatencies.entries())
+          .sort((a, b) => (this.routeCounts[b[0]] || 0) - (this.routeCounts[a[0]] || 0))
+          .slice(0, 15)
+          .map(([r, arr]) => {
+            const rs = [...arr].sort((a, b) => a - b);
+            const rp = (p: number) =>
+              rs.length
+                ? Math.round(rs[Math.min(rs.length - 1, Math.floor(rs.length * p))] * 10) / 10
+                : 0;
+            return [
+              r,
+              {
+                count: this.routeCounts[r] || rs.length,
+                p50: rp(0.5),
+                p95: rp(0.95),
+                p99: rp(0.99),
+              },
+            ];
+          }),
+      ),
     };
   }
 }

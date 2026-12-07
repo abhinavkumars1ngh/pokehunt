@@ -31,13 +31,25 @@ print(urlunparse(u._replace(query=urlencode(q))))
 
 if [[ "${1:-}" == "--restore" ]]; then
   DUMP_FILE="${2:-}"
+  CONFIRM_FLAG="${3:-}"
   if [[ -z "$DUMP_FILE" || ! -f "$DUMP_FILE" ]]; then
-    echo "Usage: $0 --restore <path-to-dump-file>" >&2
+    echo "Usage: $0 --restore <path-to-dump-file> --confirm-production-restore" >&2
     exit 1
   fi
+  if [[ "$CONFIRM_FLAG" != "--confirm-production-restore" ]]; then
+    echo "REFUSING DESTRUCTIVE RESTORE without explicit confirmation." >&2
+    echo "Never restore over a live database for a temporary error. Assess data loss since $(stat -f '%Sm' "$DUMP_FILE" 2>/dev/null || echo 'backup time'), stop backend first, then re-run with:" >&2
+    echo "  $0 --restore \"$DUMP_FILE\" --confirm-production-restore" >&2
+    exit 2
+  fi
+  mkdir -p "$BACKUP_DIR"
+  chmod 700 "$BACKUP_DIR"
+  SAFETY_DUMP="$BACKUP_DIR/pokehunt-pre-restore-$(date +%Y%m%d-%H%M%S).dump"
+  echo "Taking automatic pre-restore safety backup at $SAFETY_DUMP ..."
+  pg_dump --format=custom --compress=6 --no-owner --dbname="$CLEAN_URL" --file="$SAFETY_DUMP" && chmod 600 "$SAFETY_DUMP" || echo "WARNING: Pre-restore safety backup could not be taken; proceeding as confirmed." >&2
   echo "Restoring PostgreSQL backup from $DUMP_FILE ..."
   pg_restore --clean --if-exists --no-owner --dbname="$CLEAN_URL" "$DUMP_FILE"
-  echo "Restore complete."
+  echo "Restore complete. Pre-restore safety snapshot: $SAFETY_DUMP"
   exit 0
 fi
 
@@ -119,9 +131,16 @@ chmod 600 "$OUT_FILE"
 ls -lh "$OUT_FILE"
 
 if [[ -n "$OFFMACHINE_DIR" && -d "$OFFMACHINE_DIR" ]]; then
-  cp -p "$OUT_FILE" "$OFFMACHINE_DIR/"
-  chmod 600 "$OFFMACHINE_DIR/$(basename "$OUT_FILE")" || true
-  echo "Copied backup to off-machine path: $OFFMACHINE_DIR/$(basename "$OUT_FILE")"
+  if [[ -n "${POKEHUNT_BACKUP_PASSPHRASE:-}" ]]; then
+    ENC_OUT="$OFFMACHINE_DIR/$(basename "$OUT_FILE").enc"
+    openssl enc -aes-256-cbc -pbkdf2 -salt -in "$OUT_FILE" -out "$ENC_OUT" -pass env:POKEHUNT_BACKUP_PASSPHRASE
+    chmod 600 "$ENC_OUT" || true
+    echo "Copied AES-256 encrypted backup to off-machine path: $ENC_OUT"
+  else
+    cp -p "$OUT_FILE" "$OFFMACHINE_DIR/"
+    chmod 600 "$OFFMACHINE_DIR/$(basename "$OUT_FILE")" || true
+    echo "Copied backup to off-machine path: $OFFMACHINE_DIR/$(basename "$OUT_FILE")"
+  fi
 fi
 
 # Prune backups older than KEEP_DAYS

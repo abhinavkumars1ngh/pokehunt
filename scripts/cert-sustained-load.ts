@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import { encode } from "next-auth/jwt";
 import { SignJWT } from "jose";
@@ -21,6 +21,11 @@ function parseArg(name: string, fallback: number): number {
     if (Number.isFinite(v) && v > 0) return v;
   }
   return fallback;
+}
+
+function parseStrArg(name: string, fallback: string): string {
+  const idx = process.argv.indexOf(name);
+  return idx >= 0 && process.argv[idx + 1] ? process.argv[idx + 1] : fallback;
 }
 
 function pct(values: number[], p: number): number {
@@ -51,8 +56,14 @@ async function signToken(battleId: string, slot: "p1" | "p2", userId: string) {
     .sign(new TextEncoder().encode(process.env.BATTLE_SERVICE_SECRET!));
 }
 
-function parseLatestReq(data: string): { rqid: number; teamPreview?: boolean; forceSwitch?: boolean[]; wait?: boolean; active?: Array<{ moves?: Array<{ disabled?: boolean }> }> } | null {
-  let latest: { rqid: number; teamPreview?: boolean; forceSwitch?: boolean[]; wait?: boolean; active?: Array<{ moves?: Array<{ disabled?: boolean }> }> } | null = null;
+function parseLatestReq(data: string): {
+  rqid: number;
+  teamPreview?: boolean;
+  forceSwitch?: boolean[];
+  wait?: boolean;
+  active?: Array<{ moves?: Array<{ disabled?: boolean }> }>;
+} | null {
+  let latest = null;
   for (const line of data.split("\n")) {
     if (line.startsWith("|request|")) {
       try {
@@ -64,8 +75,17 @@ function parseLatestReq(data: string): { rqid: number; teamPreview?: boolean; fo
   return latest;
 }
 
+type EndpointProfile = {
+  count: number;
+  p50Ms: number;
+  p95Ms: number;
+  p99Ms: number;
+  avgBytes: number;
+};
+
 type ScenarioSummary = {
   label: string;
+  mode: string;
   distinctUsers: number;
   simultaneousBattles: number;
   durationSec: number;
@@ -79,6 +99,7 @@ type ScenarioSummary = {
     p50Ms: number;
     p95Ms: number;
     p99Ms: number;
+    byEndpoint: Record<string, EndpointProfile>;
   };
   battles: {
     started: number;
@@ -96,11 +117,13 @@ type ScenarioSummary = {
     duplicateBadges: number;
   };
   resources: {
-    maxPgInstanceConnections: number;
+    maxPgInstanceClientConnections: number;
     maxPgAppConnections: number;
     maxPgWaiting: number;
     pgMaxConnections: number;
+    lastPgByApp: Array<{ app: string; db: string; state: string; count: number }>;
     workerStartRssMb: number;
+    workerPeakRssMb: number;
     workerEndRssMb: number;
     workerMaxElLagP95Ms: number;
     samples: number;
@@ -109,6 +132,7 @@ type ScenarioSummary = {
 
 async function runTier(
   label: string,
+  mode: "accelerated" | "realistic",
   userCount: number,
   battleCount: number,
   durationSec: number,
@@ -123,26 +147,39 @@ async function runTier(
           type,
           description: "Certification gym",
           badgeName: `${type} Cert Badge ${runId}`,
-          roster: ["eelektross", "garchomp", "snorlax"],
-          team: [casualSet("eelektross"), casualSet("snorlax")] as never,
+          roster: ["eelektross", "garchomp", "snorlax", "charizard"],
+          team: [casualSet("eelektross"), casualSet("snorlax"), casualSet("charizard")] as never,
         },
       }),
     ),
   );
 
-  // Create N distinct authenticated users + real session cookies
-  const users = await Promise.all(
-    Array.from({ length: userCount }, (_, i) =>
-      db.user.create({
-        data: {
-          googleSub: `cert-${label}-${runId}-${i}`,
-          email: `cert-${label}-${runId}-${i}@vitstudent.ac.in`,
-          name: `CertUser ${i}`,
-          role: i < 24 ? "GYM_LEADER" : "TRAINER",
-        },
+  // Ensure event is in HUNTING + huntingOverlap so QR captures & gym battles both execute real writes
+  await db.event.updateMany({
+    where: { id: "campus" },
+    data: { phase: "BATTLING", huntingOverlap: true, paused: false },
+  });
+
+  // Create N distinct authenticated users (16 regular leaders + 14 extra duo leaders + trainers)
+  const users: Array<{ id: string; googleSub: string }> = [];
+  for (let off = 0; off < userCount; off += 50) {
+    const chunk = await Promise.all(
+      Array.from({ length: Math.min(50, userCount - off) }, (_, j) => {
+        const i = off + j;
+        return db.user.create({
+          data: {
+            googleSub: `cert-${label}-${runId}-${i}`,
+            email: `cert-${label}-${runId}-${i}@vitstudent.ac.in`,
+            name: `CertUser ${i}`,
+            role: i < 30 ? "GYM_LEADER" : "TRAINER",
+          },
+          select: { id: true, googleSub: true },
+        });
       }),
-    ),
-  );
+    );
+    users.push(...chunk);
+  }
+
   const cookies = await Promise.all(
     users.map(async (u) => {
       const tok = await encode({
@@ -156,7 +193,7 @@ async function runTier(
 
   // Create encounters for real QR capture writes
   const qrTokens: string[] = [];
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 8; i++) {
     const rawTok = newToken();
     qrTokens.push(rawTok);
     await db.encounter.create({
@@ -172,8 +209,18 @@ async function runTier(
     });
   }
 
-  // Track metrics
   const httpLatencies: number[] = [];
+  const epStats = new Map<string, { ms: number[]; bytes: number[] }>();
+  const recordEp = (ep: string, ms: number, bytes: number) => {
+    let e = epStats.get(ep);
+    if (!e) {
+      e = { ms: [], bytes: [] };
+      epStats.set(ep, e);
+    }
+    e.ms.push(ms);
+    e.bytes.push(bytes);
+  };
+
   const statusCounts: Record<string, number> = {};
   let reads = 0;
   let writes = 0;
@@ -188,13 +235,13 @@ async function runTier(
 
   const endAt = Date.now() + durationSec * 1000;
   const activeSockets = new Set<WebSocket>();
+  const realisticThink = mode === "realistic";
 
-  // Spawn a real continuously-playing battle (and auto-replace when finished until endAt)
   async function runBattleLoop(slotIdx: number) {
     while (Date.now() < endAt - 1500) {
       const gym = gyms[slotIdx % gyms.length];
-      const trainer = users[(slotIdx * 2) % users.length];
-      const leader = users[(slotIdx * 2 + 1) % users.length];
+      const leader = users[slotIdx % battleCount];
+      const trainer = users[(battleCount + slotIdx) % users.length];
       const ch = await db.challenge.create({
         data: { trainerId: trainer.id, gymId: gym.id, status: "ACCEPTED" },
       });
@@ -205,8 +252,12 @@ async function runTier(
           trainerId: trainer.id,
           leaderId: leader.id,
           difficulty: "MEDIUM",
-          trainerTeam: [casualSet("garchomp"), casualSet("charizard")] as never,
-          leaderTeam: [casualSet("eelektross"), casualSet("snorlax")] as never,
+          trainerTeam: realisticThink
+            ? ([casualSet("garchomp"), casualSet("charizard"), casualSet("snorlax")] as never)
+            : ([casualSet("garchomp"), casualSet("charizard")] as never),
+          leaderTeam: realisticThink
+            ? ([casualSet("eelektross"), casualSet("snorlax"), casualSet("dragonite")] as never)
+            : ([casualSet("eelektross"), casualSet("snorlax")] as never),
         },
       });
       battlesStarted++;
@@ -239,7 +290,7 @@ async function runTier(
           activeSockets.add(ws);
           const sentRqids = new Set<number>();
           const sentAt = new Map<number, number>();
-          let aliveSlot = 2;
+          let nextSwitchSlot = 2;
 
           const handleReqData = (data: string) => {
             if (done || Date.now() >= endAt) return;
@@ -249,17 +300,19 @@ async function runTier(
 
             let choice = "move 1";
             if (req.teamPreview) {
-              choice = "team 12";
+              choice = realisticThink ? "team 123" : "team 12";
             } else if (req.forceSwitch?.some(Boolean)) {
-              choice = `switch ${aliveSlot}`;
-              aliveSlot = aliveSlot === 2 ? 1 : 2;
+              choice = `switch ${nextSwitchSlot}`;
+              nextSwitchSlot = nextSwitchSlot >= (realisticThink ? 3 : 2) ? 1 : nextSwitchSlot + 1;
             } else if (req.active?.[0]?.moves) {
               const legalIdx = req.active[0].moves.findIndex((m) => !m.disabled);
               choice = `move ${(legalIdx >= 0 ? legalIdx : 0) + 1}`;
             }
 
-            // Realistic small decision jitter (120–350ms) to keep turns continuously progressing
-            const delay = 120 + Math.floor(Math.random() * 230);
+            // Realistic human decision interval (5–15s) vs accelerated stress (150–350ms)
+            const delay = realisticThink
+              ? 5000 + Math.floor(Math.random() * 10000)
+              : 150 + Math.floor(Math.random() * 200);
             setTimeout(() => {
               if (done || ws.readyState !== WebSocket.OPEN) return;
               sentAt.set(req.rqid, performance.now());
@@ -311,9 +364,10 @@ async function runTier(
     }
   }
 
-  // Sustained HTTP mixed read+write workers representing the N distinct users
   const readEndpoints = ["/api/me", "/api/collection", "/api/gyms", "/api/pokedex", "/api/leaderboard", "/api/learnsets/eelektross"];
-  const httpConcurrency = Math.min(60, Math.max(20, Math.floor(userCount / 10)));
+  const httpConcurrency = realisticThink
+    ? Math.min(35, Math.max(15, Math.floor(userCount / 15)))
+    : Math.min(60, Math.max(20, Math.floor(userCount / 10)));
   let reqCounter = 0;
 
   async function runHttpWorker(workerIdx: number) {
@@ -324,18 +378,20 @@ async function runTier(
       const roll = seq % 10;
       const t0 = performance.now();
       let status = 0;
+      let bytes = 0;
+      let epLabel = "";
 
       try {
         if (roll < 7) {
-          // 70% authenticated reads
           reads++;
-          const ep = readEndpoints[seq % readEndpoints.length];
-          const res = await fetch(`${APP_URL}${ep}`, { headers: { Cookie: cookie } });
-          await res.text();
+          epLabel = readEndpoints[seq % readEndpoints.length];
+          const res = await fetch(`${APP_URL}${epLabel}`, { headers: { Cookie: cookie } });
+          const text = await res.text();
+          bytes = text.length;
           status = res.status;
         } else if (roll < 9) {
-          // 20% QR captures (with intentional idempotent duplicate retry on every 5th capture!)
           writes++;
+          epLabel = "POST /api/captures/claim";
           const qr = qrTokens[uIdx % qrTokens.length];
           const idemKey = `cert-cap-${runId}-${uIdx}-${uIdx % qrTokens.length}`;
           const res = await fetch(`${APP_URL}/api/captures/claim`, {
@@ -348,7 +404,8 @@ async function runTier(
             },
             body: JSON.stringify({ token: qr }),
           });
-          await res.text();
+          const text = await res.text();
+          bytes = text.length;
           status = res.status;
           if (seq % 20 === 7) {
             dupRetries++;
@@ -366,28 +423,32 @@ async function runTier(
             statusCounts[String(res2.status)] = (statusCounts[String(res2.status)] || 0) + 1;
           }
         } else {
-          // 10% public/rules reads
           reads++;
+          epLabel = "/api/public";
           const res = await fetch(`${APP_URL}/api/public`, { headers: { Cookie: cookie } });
-          await res.text();
+          const text = await res.text();
+          bytes = text.length;
           status = res.status;
         }
       } catch {
         status = 0;
       }
 
-      httpLatencies.push(performance.now() - t0);
+      const elapsed = performance.now() - t0;
+      httpLatencies.push(elapsed);
+      if (epLabel) recordEp(epLabel, elapsed, bytes);
       statusCounts[String(status)] = (statusCounts[String(status)] || 0) + 1;
-      await new Promise((r) => setTimeout(r, 40));
+      await new Promise((r) => setTimeout(r, realisticThink ? 120 : 40));
     }
   }
 
-  // Resource sampler every 5 seconds
   let maxPgInstance = 0;
   let maxPgApp = 0;
   let maxPgWaiting = 0;
   let pgMaxConn = 100;
+  let lastPgByApp: Array<{ app: string; db: string; state: string; count: number }> = [];
   let workerStartRss = 0;
+  let workerPeakRss = 0;
   let workerEndRss = 0;
   let workerMaxElLag = 0;
   let sampleCount = 0;
@@ -400,10 +461,12 @@ async function runTier(
       ]);
       sampleCount++;
       pgMaxConn = pool.maxConnections;
+      lastPgByApp = pool.byApp ?? [];
       if (pool.instanceTotal > maxPgInstance) maxPgInstance = pool.instanceTotal;
       if (pool.total > maxPgApp) maxPgApp = pool.total;
       if (pool.waiting > maxPgWaiting) maxPgWaiting = pool.waiting;
       if (!workerStartRss && wh.rssMb) workerStartRss = wh.rssMb;
+      if (wh.rssMb && wh.rssMb > workerPeakRss) workerPeakRss = wh.rssMb;
       if (wh.rssMb) workerEndRss = wh.rssMb;
       if (wh.eventLoopLagP95Ms > workerMaxElLag) workerMaxElLag = wh.eventLoopLagP95Ms;
     } catch {}
@@ -425,7 +488,6 @@ async function runTier(
     try { s.close(); } catch {}
   }
 
-  // Integrity check: verify zero duplicate (userId, encounterId) captures and zero duplicate (userId, gymId) badges
   const dupCaptures = await db.$queryRaw<{ c: number }[]>`
     SELECT count(*)::int AS c FROM (
       SELECT "userId", "encounterId" FROM "Capture"
@@ -440,8 +502,23 @@ async function runTier(
     ) t
   `;
 
+  const byEndpoint: Record<string, EndpointProfile> = {};
+  for (const [ep, st] of epStats.entries()) {
+    const avgBytes = st.bytes.length
+      ? Math.round(st.bytes.reduce((a, b) => a + b, 0) / st.bytes.length)
+      : 0;
+    byEndpoint[ep] = {
+      count: st.ms.length,
+      p50Ms: pct(st.ms, 0.5),
+      p95Ms: pct(st.ms, 0.95),
+      p99Ms: pct(st.ms, 0.99),
+      avgBytes,
+    };
+  }
+
   return {
     label,
+    mode,
     distinctUsers: userCount,
     simultaneousBattles: battleCount,
     durationSec: actualDurationSec,
@@ -455,6 +532,7 @@ async function runTier(
       p50Ms: pct(httpLatencies, 0.5),
       p95Ms: pct(httpLatencies, 0.95),
       p99Ms: pct(httpLatencies, 0.99),
+      byEndpoint,
     },
     battles: {
       started: battlesStarted,
@@ -472,11 +550,13 @@ async function runTier(
       duplicateBadges: dupBadges[0]?.c ?? 0,
     },
     resources: {
-      maxPgInstanceConnections: maxPgInstance,
+      maxPgInstanceClientConnections: maxPgInstance,
       maxPgAppConnections: maxPgApp,
       maxPgWaiting,
       pgMaxConnections: pgMaxConn,
+      lastPgByApp,
       workerStartRssMb: workerStartRss,
+      workerPeakRssMb: workerPeakRss,
       workerEndRssMb: workerEndRss,
       workerMaxElLagP95Ms: workerMaxElLag,
       samples: sampleCount,
@@ -491,8 +571,9 @@ async function main() {
   const durationSec = parseArg("--duration-sec", 35);
   const singleUsers = parseArg("--users", 0);
   const singleBattles = parseArg("--battles", 0);
+  const mode = parseStrArg("--mode", "both") as "accelerated" | "realistic" | "both";
 
-  const nextProc = spawn("npx", ["next", "start", "-H", "127.0.0.1", "-p", String(APP_PORT)], {
+  const nextProc: ChildProcess = spawn("npx", ["next", "start", "-H", "127.0.0.1", "-p", String(APP_PORT)], {
     env: {
       ...process.env,
       APP_URL,
@@ -500,10 +581,11 @@ async function main() {
       BATTLE_SERVICE_URL: BATTLE_WS,
       BATTLE_PORT: String(BATTLE_PORT),
       DB_POOL_LIMIT: "25",
+      PG_APP_NAME: "pokehunt-api",
     },
     stdio: "ignore",
   });
-  const workerProc = spawn("npx", ["tsx", "services/battle.ts"], {
+  const workerProc: ChildProcess = spawn("npx", ["tsx", "services/battle.ts"], {
     env: {
       ...process.env,
       APP_URL,
@@ -511,6 +593,7 @@ async function main() {
       BATTLE_PORT: String(BATTLE_PORT),
       BATTLE_SERVICE_URL: BATTLE_WS,
       DB_POOL_LIMIT: "20",
+      PG_APP_NAME: "pokehunt-battle",
     },
     stdio: "ignore",
   });
@@ -523,16 +606,28 @@ async function main() {
 
     const tiers: ScenarioSummary[] = [];
     if (singleUsers > 0 && singleBattles > 0) {
-      tiers.push(await runTier("custom", singleUsers, singleBattles, durationSec));
+      const m = mode === "realistic" ? "realistic" : "accelerated";
+      tiers.push(await runTier(`custom-${m}`, m, singleUsers, singleBattles, durationSec));
+    } else if (mode === "realistic") {
+      tiers.push(await runTier("realistic-300u-30b", "realistic", 300, 30, durationSec));
+    } else if (mode === "accelerated") {
+      tiers.push(await runTier("accelerated-300u-30b", "accelerated", 300, 30, durationSec));
+      tiers.push(await runTier("accelerated-600u-60b", "accelerated", 600, 60, durationSec));
     } else {
-      tiers.push(await runTier("event-300u-30b", 300, 30, durationSec));
-      tiers.push(await runTier("margin-600u-60b", 600, 60, durationSec));
+      tiers.push(await runTier("realistic-300u-30b", "realistic", 300, 30, durationSec));
+      tiers.push(await runTier("accelerated-300u-30b", "accelerated", 300, 30, durationSec));
+      tiers.push(await runTier("accelerated-600u-60b", "accelerated", 600, 60, durationSec));
     }
 
     const report = {
       timestamp: new Date().toISOString(),
       environment: "local-mac-isolated-staging-db",
-      poolConfig: { apiPoolLimit: 25, battleWorkerPoolLimit: 20, pgMaxConnections: 100 },
+      poolConfig: {
+        apiPoolLimit: 25,
+        battleWorkerPoolLimit: 20,
+        loadGenPoolLimit: Number(process.env.DB_POOL_LIMIT || 5),
+        pgMaxConnections: 100,
+      },
       tiers,
     };
     await writeFile("docs/certification-load-results.json", JSON.stringify(report, null, 2) + "\n");

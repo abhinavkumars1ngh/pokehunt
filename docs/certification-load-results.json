@@ -1,100 +1,421 @@
 {
-  "timestamp": "2026-12-06T23:21:38.937Z",
+  "timestamp": "2026-12-07T02:54:28.629Z",
   "environment": "local-mac-isolated-staging-db",
   "poolConfig": {
     "apiPoolLimit": 25,
     "battleWorkerPoolLimit": 20,
+    "loadGenPoolLimit": 5,
     "pgMaxConnections": 100
   },
   "tiers": [
     {
-      "label": "event-300u-30b",
+      "label": "realistic-300u-30b",
+      "mode": "realistic",
       "distinctUsers": 300,
       "simultaneousBattles": 30,
       "durationSec": 35.1,
       "http": {
-        "totalRequests": 3225,
-        "reads": 2581,
-        "writes": 644,
-        "duplicateIdempotentRetries": 161,
-        "throughputRps": 91.9,
+        "totalRequests": 5295,
+        "reads": 4237,
+        "writes": 1058,
+        "duplicateIdempotentRetries": 265,
+        "throughputRps": 150.9,
         "statusCounts": {
-          "200": 2581,
-          "400": 805
+          "200": 5560
         },
-        "p50Ms": 168.9,
-        "p95Ms": 695.6,
-        "p99Ms": 1664
+        "p50Ms": 9.8,
+        "p95Ms": 21.3,
+        "p99Ms": 30.9,
+        "byEndpoint": {
+          "/api/collection": {
+            "count": 530,
+            "p50Ms": 9.2,
+            "p95Ms": 19.7,
+            "p99Ms": 23.7,
+            "avgBytes": 737
+          },
+          "/api/public": {
+            "count": 529,
+            "p50Ms": 6.4,
+            "p95Ms": 16.6,
+            "p99Ms": 19.1,
+            "avgBytes": 582
+          },
+          "/api/me": {
+            "count": 707,
+            "p50Ms": 8.7,
+            "p95Ms": 19.6,
+            "p99Ms": 23.8,
+            "avgBytes": 743
+          },
+          "/api/leaderboard": {
+            "count": 706,
+            "p50Ms": 11.2,
+            "p95Ms": 20.7,
+            "p99Ms": 24.9,
+            "avgBytes": 6925
+          },
+          "POST /api/captures/claim": {
+            "count": 1058,
+            "p50Ms": 13.2,
+            "p95Ms": 27.1,
+            "p99Ms": 38.6,
+            "avgBytes": 768
+          },
+          "/api/learnsets/eelektross": {
+            "count": 530,
+            "p50Ms": 8.7,
+            "p95Ms": 19.5,
+            "p99Ms": 23.4,
+            "avgBytes": 35243
+          },
+          "/api/gyms": {
+            "count": 706,
+            "p50Ms": 8.4,
+            "p95Ms": 18.3,
+            "p99Ms": 22.7,
+            "avgBytes": 36704
+          },
+          "/api/pokedex": {
+            "count": 529,
+            "p50Ms": 9.4,
+            "p95Ms": 19,
+            "p99Ms": 23.5,
+            "avgBytes": 69868
+          }
+        }
       },
       "battles": {
-        "started": 370,
-        "turnsResolved": 1162,
-        "actionsAccepted": 2088,
-        "completed": 366,
+        "started": 30,
+        "turnsResolved": 51,
+        "actionsAccepted": 83,
+        "completed": 0,
         "hpDivergences": 0,
         "wsErrors": 0,
-        "actionAckP50Ms": 66.6,
-        "actionAckP95Ms": 319.7,
-        "actionAckP99Ms": 570.6
+        "actionAckP50Ms": 2.7,
+        "actionAckP95Ms": 5,
+        "actionAckP99Ms": 13.5
       },
       "integrity": {
         "duplicateLogicalCaptures": 0,
         "duplicateBadges": 0
       },
       "resources": {
-        "maxPgInstanceConnections": 65,
-        "maxPgAppConnections": 53,
-        "maxPgWaiting": 3,
+        "maxPgInstanceClientConnections": 48,
+        "maxPgAppConnections": 41,
+        "maxPgWaiting": 1,
         "pgMaxConnections": 100,
-        "workerStartRssMb": 103.5,
-        "workerEndRssMb": 138.2,
-        "workerMaxElLagP95Ms": 32.9,
-        "samples": 8
+        "lastPgByApp": [
+          {
+            "app": "pokehunt-battle",
+            "db": "pokehunt_codex_test_20261202",
+            "state": "idle",
+            "count": 20
+          },
+          {
+            "app": "pokehunt-api",
+            "db": "pokehunt_codex_test_20261202",
+            "state": "idle",
+            "count": 16
+          },
+          {
+            "app": "unnamed",
+            "db": "pokehunt_codex_20261202",
+            "state": "idle",
+            "count": 7
+          },
+          {
+            "app": "pokehunt-loadgen",
+            "db": "pokehunt_codex_test_20261202",
+            "state": "idle",
+            "count": 3
+          },
+          {
+            "app": "pokehunt-loadgen",
+            "db": "pokehunt_codex_test_20261202",
+            "state": "active",
+            "count": 2
+          }
+        ],
+        "workerStartRssMb": 312.5,
+        "workerPeakRssMb": 348,
+        "workerEndRssMb": 234,
+        "workerMaxElLagP95Ms": 21.76,
+        "samples": 9
       }
     },
     {
-      "label": "margin-600u-60b",
-      "distinctUsers": 600,
-      "simultaneousBattles": 60,
-      "durationSec": 35.2,
+      "label": "accelerated-300u-30b",
+      "mode": "accelerated",
+      "distinctUsers": 300,
+      "simultaneousBattles": 30,
+      "durationSec": 35,
       "http": {
-        "totalRequests": 3015,
-        "reads": 2413,
-        "writes": 602,
-        "duplicateIdempotentRetries": 151,
-        "throughputRps": 85.7,
+        "totalRequests": 21826,
+        "reads": 17462,
+        "writes": 4364,
+        "duplicateIdempotentRetries": 1091,
+        "throughputRps": 623.6,
         "statusCounts": {
-          "200": 2413,
-          "400": 753
+          "200": 22533,
+          "429": 384
         },
-        "p50Ms": 285.2,
-        "p95Ms": 2279,
-        "p99Ms": 3068.2
+        "p50Ms": 5.8,
+        "p95Ms": 16.7,
+        "p99Ms": 29.7,
+        "byEndpoint": {
+          "/api/public": {
+            "count": 2182,
+            "p50Ms": 4.3,
+            "p95Ms": 13.6,
+            "p99Ms": 23.2,
+            "avgBytes": 582
+          },
+          "/api/collection": {
+            "count": 2183,
+            "p50Ms": 5.7,
+            "p95Ms": 15.5,
+            "p99Ms": 24.7,
+            "avgBytes": 1028
+          },
+          "/api/me": {
+            "count": 2911,
+            "p50Ms": 5.5,
+            "p95Ms": 15.6,
+            "p99Ms": 23.7,
+            "avgBytes": 775
+          },
+          "/api/leaderboard": {
+            "count": 2910,
+            "p50Ms": 7.3,
+            "p95Ms": 17.1,
+            "p99Ms": 29.8,
+            "avgBytes": 6935
+          },
+          "POST /api/captures/claim": {
+            "count": 4364,
+            "p50Ms": 7.1,
+            "p95Ms": 19.9,
+            "p99Ms": 33.7,
+            "avgBytes": 724
+          },
+          "/api/gyms": {
+            "count": 2910,
+            "p50Ms": 5.2,
+            "p95Ms": 15.3,
+            "p99Ms": 33.3,
+            "avgBytes": 38511
+          },
+          "/api/learnsets/eelektross": {
+            "count": 2183,
+            "p50Ms": 5.2,
+            "p95Ms": 15.2,
+            "p99Ms": 27.2,
+            "avgBytes": 35243
+          },
+          "/api/pokedex": {
+            "count": 2183,
+            "p50Ms": 5.5,
+            "p95Ms": 16.4,
+            "p99Ms": 33.9,
+            "avgBytes": 69868
+          }
+        }
       },
       "battles": {
-        "started": 412,
-        "turnsResolved": 1249,
-        "actionsAccepted": 2210,
-        "completed": 364,
+        "started": 690,
+        "turnsResolved": 2148,
+        "actionsAccepted": 3897,
+        "completed": 689,
         "hpDivergences": 0,
         "wsErrors": 0,
-        "actionAckP50Ms": 121.1,
-        "actionAckP95Ms": 1160.5,
-        "actionAckP99Ms": 1428.9
+        "actionAckP50Ms": 1.5,
+        "actionAckP95Ms": 10.3,
+        "actionAckP99Ms": 12.9
       },
       "integrity": {
         "duplicateLogicalCaptures": 0,
         "duplicateBadges": 0
       },
       "resources": {
-        "maxPgInstanceConnections": 76,
-        "maxPgAppConnections": 64,
+        "maxPgInstanceClientConnections": 57,
+        "maxPgAppConnections": 50,
+        "maxPgWaiting": 1,
+        "pgMaxConnections": 100,
+        "lastPgByApp": [
+          {
+            "app": "pokehunt-api",
+            "db": "pokehunt_codex_test_20261202",
+            "state": "idle",
+            "count": 25
+          },
+          {
+            "app": "pokehunt-battle",
+            "db": "pokehunt_codex_test_20261202",
+            "state": "idle",
+            "count": 20
+          },
+          {
+            "app": "unnamed",
+            "db": "pokehunt_codex_20261202",
+            "state": "idle",
+            "count": 7
+          },
+          {
+            "app": "pokehunt-loadgen",
+            "db": "pokehunt_codex_test_20261202",
+            "state": "idle",
+            "count": 3
+          },
+          {
+            "app": "pokehunt-loadgen",
+            "db": "pokehunt_codex_test_20261202",
+            "state": "active",
+            "count": 2
+          }
+        ],
+        "workerStartRssMb": 234,
+        "workerPeakRssMb": 562.8,
+        "workerEndRssMb": 562.8,
+        "workerMaxElLagP95Ms": 21.25,
+        "samples": 9
+      }
+    },
+    {
+      "label": "accelerated-600u-60b",
+      "mode": "accelerated",
+      "distinctUsers": 600,
+      "simultaneousBattles": 60,
+      "durationSec": 35,
+      "http": {
+        "totalRequests": 36632,
+        "reads": 29306,
+        "writes": 7326,
+        "duplicateIdempotentRetries": 1832,
+        "throughputRps": 1046.6,
+        "statusCounts": {
+          "200": 38213,
+          "429": 251
+        },
+        "p50Ms": 12.5,
+        "p95Ms": 35.1,
+        "p99Ms": 65.8,
+        "byEndpoint": {
+          "/api/public": {
+            "count": 3663,
+            "p50Ms": 9.1,
+            "p95Ms": 26.5,
+            "p99Ms": 46.1,
+            "avgBytes": 582
+          },
+          "/api/leaderboard": {
+            "count": 4884,
+            "p50Ms": 13.6,
+            "p95Ms": 33.7,
+            "p99Ms": 49.3,
+            "avgBytes": 6944
+          },
+          "/api/collection": {
+            "count": 3664,
+            "p50Ms": 12.2,
+            "p95Ms": 31.5,
+            "p99Ms": 47.8,
+            "avgBytes": 1008
+          },
+          "/api/me": {
+            "count": 4885,
+            "p50Ms": 12.1,
+            "p95Ms": 32.2,
+            "p99Ms": 48,
+            "avgBytes": 773
+          },
+          "POST /api/captures/claim": {
+            "count": 7326,
+            "p50Ms": 15.5,
+            "p95Ms": 38.9,
+            "p99Ms": 68.9,
+            "avgBytes": 752
+          },
+          "/api/learnsets/eelektross": {
+            "count": 3663,
+            "p50Ms": 11.3,
+            "p95Ms": 35.7,
+            "p99Ms": 69.5,
+            "avgBytes": 35243
+          },
+          "/api/gyms": {
+            "count": 4884,
+            "p50Ms": 11.1,
+            "p95Ms": 35.6,
+            "p99Ms": 71.1,
+            "avgBytes": 40331
+          },
+          "/api/pokedex": {
+            "count": 3663,
+            "p50Ms": 12.1,
+            "p95Ms": 37.7,
+            "p99Ms": 98,
+            "avgBytes": 69868
+          }
+        }
+      },
+      "battles": {
+        "started": 1323,
+        "turnsResolved": 4138,
+        "actionsAccepted": 7506,
+        "completed": 1323,
+        "hpDivergences": 0,
+        "wsErrors": 0,
+        "actionAckP50Ms": 2,
+        "actionAckP95Ms": 14.5,
+        "actionAckP99Ms": 42.7
+      },
+      "integrity": {
+        "duplicateLogicalCaptures": 0,
+        "duplicateBadges": 0
+      },
+      "resources": {
+        "maxPgInstanceClientConnections": 57,
+        "maxPgAppConnections": 50,
         "maxPgWaiting": 2,
         "pgMaxConnections": 100,
-        "workerStartRssMb": 126.5,
-        "workerEndRssMb": 233,
-        "workerMaxElLagP95Ms": 34.5,
-        "samples": 8
+        "lastPgByApp": [
+          {
+            "app": "pokehunt-api",
+            "db": "pokehunt_codex_test_20261202",
+            "state": "idle",
+            "count": 25
+          },
+          {
+            "app": "pokehunt-battle",
+            "db": "pokehunt_codex_test_20261202",
+            "state": "idle",
+            "count": 20
+          },
+          {
+            "app": "unnamed",
+            "db": "pokehunt_codex_20261202",
+            "state": "idle",
+            "count": 7
+          },
+          {
+            "app": "pokehunt-loadgen",
+            "db": "pokehunt_codex_test_20261202",
+            "state": "idle",
+            "count": 3
+          },
+          {
+            "app": "pokehunt-loadgen",
+            "db": "pokehunt_codex_test_20261202",
+            "state": "active",
+            "count": 2
+          }
+        ],
+        "workerStartRssMb": 562.8,
+        "workerPeakRssMb": 567.4,
+        "workerEndRssMb": 556.9,
+        "workerMaxElLagP95Ms": 21.25,
+        "samples": 9
       }
     }
   ]

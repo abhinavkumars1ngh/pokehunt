@@ -21,6 +21,14 @@ function buildBoundedDatabaseUrl(): string | undefined {
     if (!url.searchParams.has("connect_timeout")) {
       url.searchParams.set("connect_timeout", "10");
     }
+    if (!url.searchParams.has("application_name")) {
+      const appName =
+        process.env.PG_APP_NAME ||
+        (process.env.BATTLE_PORT && process.argv.some((a) => a.includes("battle"))
+          ? "pokehunt-battle"
+          : "pokehunt-api");
+      url.searchParams.set("application_name", appName);
+    }
     return url.toString();
   } catch {
     return raw;
@@ -181,12 +189,15 @@ export async function withIdempotency<T>(
         return { data: existing.response as T, replayed: true };
       }
 
-      // Another identical concurrent request is currently executing: wait for it instead of double-executing
-      const deadline = Date.now() + 10_000;
-      let delayMs = 25;
-      while (Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, delayMs));
-        delayMs = Math.min(200, Math.round(delayMs * 1.5));
+      // Another identical concurrent request is currently executing: wait with bounded jittered backoff
+      const deadline = Date.now() + 5_000;
+      let delayMs = 50;
+      let polls = 0;
+      while (Date.now() < deadline && polls < 15) {
+        polls++;
+        const jitter = Math.floor(Math.random() * 25);
+        await new Promise((r) => setTimeout(r, delayMs + jitter));
+        delayMs = Math.min(500, Math.round(delayMs * 1.6));
         const current = await db.idempotencyRecord.findUnique({ where: uniqueWhere });
         if (!current) break; // Winner failed and released lock -> retry claiming
         ensure(
@@ -232,7 +243,7 @@ export async function withIdempotency<T>(
 }
 
 export async function getDbPoolHealth() {
-  const [activityRows, settingRows] = await Promise.all([
+  const [activityRows, settingRows, byAppRows] = await Promise.all([
     db.$queryRaw<
       {
         total: number;
@@ -249,9 +260,22 @@ export async function getDbPoolHealth() {
         count(*) FILTER (WHERE datname = current_database() AND state = 'idle')::int AS idle,
         count(*) FILTER (WHERE datname = current_database() AND wait_event_type IS NOT NULL AND state = 'active')::int AS waiting
       FROM pg_stat_activity
+      WHERE backend_type = 'client backend'
     `,
     db.$queryRaw<{ maxConnections: number }[]>`
       SELECT current_setting('max_connections')::int AS "maxConnections"
+    `,
+    db.$queryRaw<{ app: string; db: string; state: string; count: number }[]>`
+      SELECT
+        COALESCE(NULLIF(application_name, ''), 'unnamed') AS app,
+        COALESCE(datname, 'system') AS db,
+        COALESCE(state, 'unknown') AS state,
+        count(*)::int AS count
+      FROM pg_stat_activity
+      WHERE backend_type = 'client backend'
+      GROUP BY 1, 2, 3
+      ORDER BY 4 DESC
+      LIMIT 15
     `,
   ]);
   const a = activityRows[0] ?? {
@@ -269,5 +293,6 @@ export async function getDbPoolHealth() {
       maxConnections > 0
         ? Math.round((a.instanceTotal / maxConnections) * 1000) / 10
         : 0,
+    byApp: byAppRows,
   };
 }

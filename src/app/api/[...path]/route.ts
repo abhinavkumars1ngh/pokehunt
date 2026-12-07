@@ -105,7 +105,7 @@ async function handle(req: NextRequest) {
       );
       return json({ event, googleConfigured: !!process.env.GOOGLE_CLIENT_ID });
     }
-    const user = await currentUser(req);
+    const user = await currentUser(req, route.startsWith("admin/"));
     if (method === "GET") {
       memoryRateLimit(`get:${user.id}`, 240);
     } else {
@@ -144,7 +144,23 @@ async function handle(req: NextRequest) {
         }),
       );
     }
-    if (route === "me")
+    if (route === "me") {
+      const [event, captureCount, pointsAgg, badges] = await Promise.all([
+        sharedCache.getOrLoad("event:public", 5000, () =>
+          db.event.findUnique({ where: { id: "campus" } }),
+        ),
+        db.capture.count({ where: { userId: user.id } }),
+        db.points.aggregate({
+          where: { userId: user.id },
+          _sum: { amount: true },
+        }),
+        db.userBadge.findMany({
+          where: { userId: user.id },
+          include: {
+            gym: { select: { name: true, badgeName: true, type: true } },
+          },
+        }),
+      ]);
       return json({
         user: {
           id: user.id,
@@ -152,22 +168,12 @@ async function handle(req: NextRequest) {
           role: user.role,
           email: user.email,
         },
-        event: await db.event.findUnique({ where: { id: "campus" } }),
-        captureCount: await db.capture.count({ where: { userId: user.id } }),
-        points:
-          (
-            await db.points.aggregate({
-              where: { userId: user.id },
-              _sum: { amount: true },
-            })
-          )._sum.amount ?? 0,
-        badges: await db.userBadge.findMany({
-          where: { userId: user.id },
-          include: {
-            gym: { select: { name: true, badgeName: true, type: true } },
-          },
-        }),
+        event,
+        captureCount,
+        points: pointsAgg._sum.amount ?? 0,
+        badges,
       });
+    }
     if (route === "pokedex")
       return json(
         await sharedCache.getOrLoad("pokedex:campus", 30000, () =>
@@ -180,7 +186,9 @@ async function handle(req: NextRequest) {
       );
     if (route === "collection") {
       const [event, captures] = await Promise.all([
-        db.event.findUnique({ where: { id: "campus" } }),
+        sharedCache.getOrLoad("event:public", 5000, () =>
+          db.event.findUnique({ where: { id: "campus" } }),
+        ),
         db.capture.findMany({
           where: { userId: user.id, revokedAt: null },
           include: { species: true },
@@ -222,26 +230,35 @@ async function handle(req: NextRequest) {
       });
     }
     if (path[0] === "learnsets" && path[1] && method === "GET") {
-      const event = await db.event.findUnique({ where: { id: "campus" } });
-      const rules = extractEventRules(event);
       const speciesId = toId(path[1]);
-      const dex = Dex.forGen(rules.generation);
-      const sp = dex.species.get(speciesId);
-      ensure(sp.exists, "Unknown Pokémon.", 404);
-      const moves = getLegalLearnset(speciesId, rules);
-      return json({
-        species: {
-          id: sp.id,
-          num: sp.num,
-          name: sp.name,
-          types: sp.types,
-          baseStats: sp.baseStats,
-          abilities: Object.values(sp.abilities).filter(Boolean),
+      const payload = await sharedCache.getOrLoad(
+        `learnset-resp:${speciesId}`,
+        30000,
+        async () => {
+          const event = await sharedCache.getOrLoad("event:public", 5000, () =>
+            db.event.findUnique({ where: { id: "campus" } }),
+          );
+          const rules = extractEventRules(event);
+          const dex = Dex.forGen(rules.generation);
+          const sp = dex.species.get(speciesId);
+          ensure(sp.exists, "Unknown Pokémon.", 404);
+          const moves = getLegalLearnset(speciesId, rules);
+          return {
+            species: {
+              id: sp.id,
+              num: sp.num,
+              name: sp.name,
+              types: sp.types,
+              baseStats: sp.baseStats,
+              abilities: Object.values(sp.abilities).filter(Boolean),
+            },
+            moves,
+            matchup: analyzePokemonMatchup(speciesId, rules.generation),
+            rules,
+          };
         },
-        moves,
-        matchup: analyzePokemonMatchup(speciesId, rules.generation),
-        rules,
-      });
+      );
+      return json(payload);
     }
     if (
       path[0] === "learnsets" &&
@@ -249,7 +266,9 @@ async function handle(req: NextRequest) {
       path[2] === "recommend" &&
       method === "POST"
     ) {
-      const event = await db.event.findUnique({ where: { id: "campus" } });
+      const event = await sharedCache.getOrLoad("event:public", 5000, () =>
+        db.event.findUnique({ where: { id: "campus" } }),
+      );
       const rules = extractEventRules(event);
       const input = z
         .object({
@@ -265,7 +284,9 @@ async function handle(req: NextRequest) {
       const captureId = id.parse(path[1]);
       if (method === "GET" && path.length === 3) {
         const [event, capture] = await Promise.all([
-          db.event.findUnique({ where: { id: "campus" } }),
+          sharedCache.getOrLoad("event:public", 5000, () =>
+            db.event.findUnique({ where: { id: "campus" } }),
+          ),
           db.capture.findUnique({
             where: { id: captureId },
             include: { species: true },
@@ -336,7 +357,7 @@ async function handle(req: NextRequest) {
     if (path[0] === "pokemon" && method === "GET")
       return json(await db.species.findUnique({ where: { id: path[1] } }));
     if (path[0] === "encounters" && method === "GET") {
-      await rateLimit(`qr:${user.id}`, 30);
+      memoryRateLimit(`qr:${user.id}`, 30);
       const encounter = await db.encounter.findUnique({
         where: { tokenHash: hashToken(path[1]) },
         select: {
@@ -355,7 +376,7 @@ async function handle(req: NextRequest) {
       return json({...encounter,species:encounter.randomPool ? null : encounter.species});
     }
     if (route === "captures/claim" && method === "POST") {
-      await rateLimit(`claim:${user.id}`, 20);
+      memoryRateLimit(`claim:${user.id}`, 20);
       const token = tokenSchema.parse(body.token);
       const { data, replayed } = await withIdempotency(
         user.id,
@@ -1383,6 +1404,7 @@ async function handle(req: NextRequest) {
             await audit(tx, "event.update", "campus");
             const updated = await tx.event.update({ where: { id: "campus" }, data });
             sharedCache.invalidate("event:");
+            sharedCache.invalidate("learnset-resp:");
             return updated;
           }),
         );

@@ -429,6 +429,42 @@ describe("Production Certification: Concurrency, Idempotency & SIGKILL Battle Re
     }
   }, 40000);
 
+  it("handles abandoned 102 idempotency reservations after crash without permanently blocking retries", async () => {
+    const runId = randomUUID();
+    const user = await db.user.create({
+      data: {
+        googleSub: `idem-crash-${runId}`,
+        email: `idem-crash-${runId}@vitstudent.ac.in`,
+        name: "Idempotency Crash",
+      },
+    });
+    createdUserIds.push(user.id);
+
+    const key = `abandoned-key-${runId}`;
+    // Simulate process crash right after claiming 102 lock (expired 1s ago)
+    await db.idempotencyRecord.create({
+      data: {
+        userId: user.id,
+        operation: "test:crash-recovery",
+        key,
+        requestHash: "stale-hash",
+        statusCode: 102,
+        response: {},
+        expiresAt: new Date(Date.now() - 1000),
+      },
+    });
+
+    const recovered = await withIdempotency(
+      user.id,
+      "test:crash-recovery",
+      key,
+      { action: "retry-after-crash" },
+      async () => ({ ok: true, recovered: true }),
+    );
+    expect(recovered.replayed).toBe(false);
+    expect(recovered.data).toEqual({ ok: true, recovered: true });
+  });
+
   it("reports global PostgreSQL connection budget within safe threshold", async () => {
     const health = await getDbPoolHealth();
     expect(health.maxConnections).toBeGreaterThanOrEqual(50);

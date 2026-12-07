@@ -58,17 +58,47 @@ export const authOptions: NextAuthOptions = {
     },
   },
 };
-export async function currentUser(req: NextRequest) {
+type CachedUser = {
+  user: NonNullable<Awaited<ReturnType<typeof db.user.findUnique>>>;
+  expiresAt: number;
+};
+const userCache = new Map<string, CachedUser>();
+const USER_CACHE_TTL_MS = 3000;
+const USER_CACHE_MAX = 1500;
+
+export function invalidateUserCache(googleSub?: string) {
+  if (!googleSub) {
+    userCache.clear();
+    return;
+  }
+  userCache.delete(googleSub);
+}
+
+export async function currentUser(req: NextRequest, bypassCache = false) {
   const token = await getToken({ req, secret: process.env.NEXTAUTH_SECRET });
   ensure(
     typeof token?.googleSub === "string",
     "Sign in with your university account.",
     401,
   );
+  const sub = token.googleSub;
+  const now = Date.now();
+  if (!bypassCache) {
+    const cached = userCache.get(sub);
+    if (cached && cached.expiresAt > now) {
+      ensure(!cached.user.disabled, "Account unavailable.", 403);
+      return cached.user;
+    }
+  }
   const user = await db.user.findUnique({
-    where: { googleSub: token.googleSub },
+    where: { googleSub: sub },
   });
   ensure(user && !user.disabled, "Account unavailable.", 403);
+  if (userCache.size >= USER_CACHE_MAX) {
+    const oldest = userCache.keys().next().value;
+    if (oldest !== undefined) userCache.delete(oldest);
+  }
+  userCache.set(sub, { user, expiresAt: now + USER_CACHE_TTL_MS });
   return user;
 }
 export function requireRole(user: { role: string }, ...roles: string[]) {

@@ -53,6 +53,7 @@ type Room = {
   leaderId: string;
   // Per-battle sequential action chain so unrelated battles never block each other
   actionChain: Promise<void>;
+  cleanupTimer?: ReturnType<typeof setTimeout>;
 };
 
 const rooms = new Map<string, Room>();
@@ -281,13 +282,21 @@ function attachStreamListeners(id: string, room: Room) {
             });
           }
         }
-        setTimeout(() => {
+        room.cleanupTimer = setTimeout(async () => {
           for (const sockets of Object.values(room.sockets)) {
             for (const socket of sockets)
               socket.close(1000, "Battle complete");
+            sockets.clear();
           }
+          try {
+            await room.stream.destroy();
+          } catch {
+            // already closed
+          }
+          room.history.p1.length = 0;
+          room.history.p2.length = 0;
           rooms.delete(id);
-        }, 10000);
+        }, 5000);
       }
     }
   })().catch(() => void cancel(id, "Spectator stream error"));
@@ -823,6 +832,7 @@ async function shutdown() {
   log("worker.shutdown.start", { activeRooms: rooms.size, workerId });
   // Graceful detach: preserve ACTIVE battles in PostgreSQL for seamless recovery by next worker!
   for (const room of rooms.values()) {
+    if (room.cleanupTimer) clearTimeout(room.cleanupTimer);
     for (const sockets of Object.values(room.sockets)) {
       for (const socket of sockets) {
         send(socket, {
@@ -831,12 +841,15 @@ async function shutdown() {
         });
         socket.close(1012, "Service restart");
       }
+      sockets.clear();
     }
     try {
       await room.stream.destroy();
     } catch {
       // ignore stream cleanup error
     }
+    room.history.p1.length = 0;
+    room.history.p2.length = 0;
   }
   rooms.clear();
   await db.$disconnect();
