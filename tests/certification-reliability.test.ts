@@ -27,7 +27,7 @@ async function waitForUrl(url: string, timeoutMs = 15000): Promise<Response> {
 }
 
 function spawnWorker(): ChildProcess {
-  return spawn("npx", ["tsx", "services/battle.ts"], {
+  return spawn("node_modules/.bin/tsx", ["services/battle.ts"], {
     env: {
       ...process.env,
       APP_URL: TEST_APP_ORIGIN,
@@ -37,12 +37,19 @@ function spawnWorker(): ChildProcess {
       DB_POOL_LIMIT: "10",
     },
     stdio: "pipe",
+    detached: true,
   });
 }
 
 async function killWorkerHard(proc: ChildProcess) {
   if (proc.exitCode !== null) return;
-  proc.kill("SIGKILL");
+  try {
+    if (proc.pid) process.kill(-proc.pid, "SIGKILL");
+  } catch {
+    try {
+      proc.kill("SIGKILL");
+    } catch {}
+  }
   await new Promise<void>((resolve) => {
     proc.once("exit", () => resolve());
     setTimeout(resolve, 2000);

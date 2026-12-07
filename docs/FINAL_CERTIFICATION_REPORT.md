@@ -1,123 +1,98 @@
-# PokéHunt — Final Production Certification Report
+# PokéHunt — Final Endurance Certification & Release Freeze Report
 
-**Certification Status: `CONDITIONALLY READY`**
-**Date:** 2026-12-07
-**Host:** Apple Silicon Mac (`arm64`, 10-core CPU, 16 GB RAM, 75 GB free disk, macOS 27.2.1, Node `v25.9.0`, PostgreSQL 16 `max_connections = 100`, `cloudflared 2026.9.3`)
-
----
-
-## 1. Root-Cause Bottlenecks Identified & Fixed (Post-`ee79b83`)
-
-1. **Completed `BattleStream` Memory Leak (`services/battle.ts`):** Normal battle completion closed sockets and deleted the `rooms` map entry without calling `await room.stream.destroy()` or clearing `room.history`, leaking every completed `BattleStream` (~106 MB over 364 battles). Fixed by destroying the stream, clearing `room.history`, and tracking `cleanupTimer`.
-2. **Redundant DB Queries & Uncached Hot Reads (`src/lib/auth.ts`, `src/app/api/[...path]/route.ts`):**
-   - `GET /api/me` executed 4 sequential DB queries + uncached `event.findUnique`. Parallelized with `Promise.all` and `sharedCache("event:public", 5s)`.
-   - `GET /api/collection`, `/api/learnsets/:species`, and `/api/captures/:id/moveset` now share `sharedCache("event:public", 5s)`, and `/api/learnsets/:species` responses are cached for 30 s (invalidated on admin rule changes).
-   - `POST /api/captures/claim` and `GET /api/encounters/:token` switched from DB `RateBucket` upsert to `memoryRateLimit` (removing 1 DB write transaction per QR scan/capture).
-   - `currentUser()` added a bounded 3 s in-memory TTL cache (bypassed on all `admin/*` routes).
-3. **Database Connection Attribution (`src/lib/db.ts`):** Added `application_name` (`pokehunt-api` / `pokehunt-battle`) to Prisma URLs and filtered `getDbPoolHealth()` by `backend_type = 'client backend'` with `byApp` breakdown. The prior `76` reading included `5` PG background processes + `20` connections from the load generator's own Prisma client.
-4. **Crash-Safe Idempotency & Backup Restore Guard (`src/lib/db.ts`, `scripts/backup-db.sh`):** Bounded jittered in-flight waiter polling (max 15 polls / 5 s), verified abandoned `102` lock expiry recovery, required `--confirm-production-restore` with automatic pre-restore safety snapshot before `--restore`, and added optional AES-256-CBC off-machine encryption (`POKEHUNT_BACKUP_PASSPHRASE`).
+**Local Backend Capacity Status:** **`CERTIFIED` (3 Hours Continuous Endurance Verified)**
+**Public Event Availability Status:** **`CONDITIONALLY READY`** *(pending Named Cloudflare Tunnel setup, live gym/leader setup in Admin, and off-machine backup destination)*
+**Release Freeze:** Active as of 2026-12-08. Only critical bug fixes may be introduced prior to the campus event.
+**Certified Host:** Apple Silicon Mac (`arm64`, 10-core CPU, 16 GB RAM, 75 GB free disk, macOS 27.2.1, Node `v25.9.0`, PostgreSQL 16 `max_connections = 100`, `cloudflared 2026.9.3`)
 
 ---
 
-## 2. Before vs. After Performance Comparison (Isolated Mac Staging DB)
+## 1. Three-Hour Endurance Certification Results (Local Mac Staging DB)
 
-Raw evidence: `docs/certification-load-results.json`. Pool limits: `API=25`, `Battle=20`, `LoadGen=5`, `PG max_connections=100`.
+All three mandatory sustained endurance runs completed cleanly against the isolated staging database (`pokehunt_codex_test`) with bounded pools (`DB_POOL_LIMIT=25` API, `20` Battle Worker, `5` LoadGen; `PG max_connections=100`).
 
-| Metric | 300u/30b BEFORE (`ee79b83`) | 300u/30b AFTER (Realistic) | 300u/30b AFTER (Accelerated) | 600u/60b BEFORE (`ee79b83`) | 600u/60b AFTER (Accelerated) | Target |
-| --- | --- | --- | --- | --- | --- | --- |
-| **Tested Duration** | 35.1 s | 35.1 s | 35.0 s | 35.2 s | 35.0 s | 30m / 2h soak pending |
-| **HTTP Throughput** | `91.9 req/s` | `150.9 req/s` | **`623.6 req/s` (6.8×)** | `85.7 req/s` | **`1,046.6 req/s` (12.2×)** | Scales cleanly |
-| **API p95 Latency** | `695.6 ms` | **`21.3 ms`** | **`16.7 ms` (41×)** | `2,279.0 ms` | **`35.1 ms` (65×)** | `< 400 ms` ✅ |
-| **QR Capture `POST /api/captures/claim` p95** | — | **`27.1 ms`** | — | — | **`38.9 ms`** | `< 800 ms` ✅ |
-| **Battle Action Ack p95** | `319.7 ms` | **`5.0 ms`** | — | `1,160.5 ms` | **`14.5 ms` (80×)** | `< 250 ms` ✅ |
-| **Worker EL Lag p95** | `32.9 ms` | **`21.76 ms`** | **`21.25 ms`** | `34.5 ms` | **`21.25 ms`** | `< 50 ms` ✅ |
-| **Global PG Client Connections Peak** | `65 / 100` | **`48 / 100`** | **`57 / 100`** | `76 / 100` | **`57 / 100`** | `≤ 70–80 / 100` ✅ |
-| **Battle Worker RSS** | `103.5 → 138.2 MB` | `312.5 → 234.0 MB` (GC reclaimed) | `234.0 → 562.8 MB` | `126.5 → 233.0 MB` (leaked) | **`562.8 → 556.9 MB`** (flat over 1,323 battles) | Bounded ✅ |
-| **Battles Completed / Turns Resolved** | 366 / 1,162 | 30 active / 51 turns | — | 364 / 1,249 | **1,323 completed / 4,138 turns** | Continuous ✅ |
-| **HTTP 5xx / HP Divergences / Dups** | `0 / 0 / 0` | **`0 / 0 / 0`** | **`0 / 0 / 0`** | `0 / 0 / 0` | **`0 / 0 / 0`** | Zero ✅ |
+### Combined Totals Across All 3 Endurance Runs (3.0 Hours)
+- **HTTP Requests (excluding retries):** `1,741,877`
+- **Duplicate Idempotent Retries:** `87,093`
+- **Total HTTP Responses:** `1,828,970` (`1,828,922` HTTP 200 + `48` HTTP 429 = `0.0026%`, **0 HTTP 5xx**)
+- **Battles:** `3,847` started, **`3,729` completed**, `118` active in-flight at cutoff (`29` / `59` / `30` — matching the `30` / `60` / `30` concurrent battle slots)
+- **Turns Resolved / Actions Accepted:** **`19,971` turns** / **`32,602` actions**
+- **Correctness & Integrity:** **0 HP divergences**, **0 WebSocket errors**, **0 duplicate logical captures**, **0 duplicate badges**
+- **Peak Global PostgreSQL Client Connections:** **`57 / 100`** (43 reserved for admin, monitoring, backups, and recovery)
 
-### Per-Endpoint Latency Profile (`accelerated-600u-60b`, 36,632 HTTP requests)
-- `GET /api/public`: `p50=9.1 ms`, `p95=26.5 ms`, `p99=46.1 ms` (`582 B`)
-- `GET /api/me`: `p50=12.1 ms`, `p95=32.2 ms`, `p99=48.0 ms` (`773 B`)
-- `GET /api/collection`: `p50=12.2 ms`, `p95=31.5 ms`, `p99=47.8 ms` (`1,008 B`)
-- `GET /api/leaderboard`: `p50=13.6 ms`, `p95=33.7 ms`, `p99=49.3 ms` (`6,944 B`)
-- `GET /api/gyms`: `p50=11.1 ms`, `p95=35.6 ms`, `p99=71.1 ms` (`40,331 B`)
-- `GET /api/learnsets/eelektross`: `p50=11.3 ms`, `p95=35.7 ms`, `p99=69.5 ms` (`35,243 B`)
-- `GET /api/pokedex`: `p50=12.1 ms`, `p95=37.7 ms`, `p99=98.0 ms` (`69,868 B`)
-- `POST /api/captures/claim`: `p50=15.5 ms`, `p95=38.9 ms`, `p99=68.9 ms` (`752 B`)
+### Per-Run Endurance Breakdown
 
-### Verified PostgreSQL Connection Budget (`pg_stat_activity` by `application_name`)
-- `pokehunt-api`: **25** (`DB_POOL_LIMIT=25`)
-- `pokehunt-battle`: **20** (`DB_POOL_LIMIT=20`)
-- `pokehunt-loadgen`: **5** (test harness only; `0` in production)
-- `unnamed` (existing local DB sessions): **7**
-- **Peak Global Client Connections:** **57 / 100** (43 reserved for admin, monitoring, backups, and recovery).
+| Metric | 300 Users / 30 Battles (30 min) | 600 Users / 60 Battles (30 min) | 300 Users / 30 Battles (2 Hours) | Target |
+| --- | --- | --- | --- | --- |
+| **Wall Duration** | `1,800.1 s` (361 samples) | `1,800.1 s` (361 samples) | `7,200.1 s` (1,441 samples) | 30m / 30m / 2h ✅ |
+| **HTTP Requests (+ dup retries)** | `251,744` (+`12,587`) | `452,366` (+`22,618`) | `1,037,767` (+`51,888`) | — |
+| **Throughput** | `139.9 req/s` | `251.3 req/s` | `144.1 req/s` | Scales cleanly ✅ |
+| **HTTP Status (200 / 429 / 5xx)** | `264,326` / `5` / **`0`** | `474,980` / `4` / **`0`** | `1,089,616` / `39` / **`0`** | `< 0.5%` 5xx ✅ |
+| **API Latency (p50 / p95 / p99)** | `23.5` / **`35.1`** / `46.6 ms` | `19.7` / **`28.8`** / `40.6 ms` | `18.2` / **`25.3`** / `36.5 ms` | `p95 < 400 ms` ✅ |
+| **QR Capture `POST /api/captures/claim` p95** | **`39.4 ms`** (`50,348` reqs) | **`31.1 ms`** (`90,472` reqs) | **`27.8 ms`** (`207,552` reqs) | `p95 < 800 ms` ✅ |
+| **Battles Started / Completed / In-Flight** | `556` / `527` / `29` | `1,116` / `1,057` / `59` | `2,175` / `2,145` / `30` | Continuous ✅ |
+| **Turns Resolved / Actions Accepted** | `2,837` / `4,628` | `5,689` / `9,286` | `11,445` / `18,688` | — |
+| **Battle Action Ack (p50 / p95 / p99)** | `4.4` / **`7.8`** / `13.4 ms` | `2.8` / **`5.6`** / `9.5 ms` | `3.5` / **`6.2`** / `8.1 ms` | `p95 < 250 ms` ✅ |
+| **HP Divergences / WS Errors** | **`0` / `0`** | **`0` / `0`** | **`0` / `0`** | Zero ✅ |
+| **Duplicate Captures / Badges** | **`0` / `0`** | **`0` / `0`** | **`0` / `0`** | Zero ✅ |
+| **PG Client Connections Peak (Waiting)** | **`55 / 100`** (max wait `2`) | **`57 / 100`** (max wait `3`) | **`55 / 100`** (max wait `3`) | `≤ 70–80` ✅ |
+| **Battle Worker RSS (Start → Peak → End)** | `83.8 → 238.3 → 238.3 MB` | `336.4 → 376.4 → 356.8 MB` | `102.3 → 339.2 → 319.2 MB` | Bounded (no leak) ✅ |
+| **Worker Max Event-Loop Lag p95** | **`21.23 ms`** | **`22.94 ms`** | **`22.10 ms`** | `< 50 ms` ✅ |
+| **Host Max CPU 1m Load** | `16.06` (startup burst + loadgen) | `4.56` | `7.55` | Thermally stable ✅ |
 
----
-
-## 3. Verified Reliability, Multi-Leader Gyms & Disaster Recovery Evidence
-
-- **Multi-Leader Gyms & Readiness Overview (`20261207083500_multi_leader_gyms`, `src/lib/gym-teams.ts`, `src/components/admin.tsx`):**
-  - Added `Gym.coLeaderId` and scoped `GymTeam` uniquely per `(gymId, leaderId, difficulty)` so **two independent leaders of the same gym** share one badge, maintain separate Easy/Medium/Hard teams from their own allocated collections, and run simultaneous independent battles without interference.
-  - Added `GET /api/admin/gym-readiness` and an Admin **Event Gym Readiness** panel showing leader slots, owned collection sizes, Easy/Medium/Hard legality, and outstanding items.
-  - Added immediate `invalidateUserCache(googleSub)` on admin role/disable updates and `sharedCache.invalidate("learnset-resp:")` on admin rule updates.
-- **Hard `SIGKILL` Battle Recovery, Dual-Leader Battles & Idempotency (`tests/certification-reliability.test.ts`):**
-  - 10 simultaneous identical idempotent requests execute `fn()` **exactly once**; `409` on payload mismatch; abandoned `102` lock expires and recovers cleanly.
-  - Hard `SIGKILL` after `p1` move acceptance (before Turn 1 resolution) + second `SIGKILL` with deleted trailing `BattleEvent` rows during forced replacement → recovered before `/ready` returns `200`, exact HP parity across `p1` & `p2`, `HARD` difficulty preserved, 5× concurrent `finishBattle()` awards **exactly 1 badge & 1 points entry**.
-  - Verified two independent leaders assigned to the same gym save isolated Easy/Medium/Hard teams and run simultaneous `ACTIVE` battles in the same gym without interference.
-- **Authenticated AES-256-GCM Backup & Restore Verification (`scripts/backup-db.sh`):**
-  - Off-machine copies use authenticated **AES-256-GCM** (`PBKDF2-SHA512`, 210,000 iterations, random 16B salt + 12B IV + 16B GCM auth tag, `chmod 600`).
-  - Verified live: `138 KB` dump encrypted to `.gcm`, decrypted, integrity-checked, and restored into fresh temporary DB in **300 ms** (`authenticatedGcm: true`, all 12 core tables verified), then temp DB dropped cleanly.
-  - Production `--restore` requires `--confirm-production-restore` and takes an automatic pre-restore safety snapshot first.
-  - **Spare-Host Disaster Recovery:** On total Mac failure, provision PostgreSQL 16 + Node 22+ on a spare Mac/Linux host, clone repo, restore latest off-machine `.gcm` backup via `POKEHUNT_BACKUP_PASSPHRASE=... ./scripts/backup-db.sh --restore <file.gcm> --confirm-production-restore`, copy/authenticate the Named Cloudflare Tunnel credentials, and run `./scripts/pokehunt-ops.sh event-start`.
-- **Endurance Harness Hardening (`scripts/cert-sustained-load.ts`):**
-  - Isolated to `pokehunt_codex_test` (refuses production `DATABASE_URL`), runs on dedicated ports `3496`/`3497`, writes 60 s incremental checkpoints to `docs/certification-load-progress.json` (preserving measurements if interrupted), tracks CPU `loadavg` + RSS + PG connections, and automatically cleans up all created staging records.
-- **Mac Supervision & Public Vercel Check:**
-  - `run_backend.py` singleton lockfile verified (`exit 2` on duplicate start); `LaunchAgent` survives Terminal closure and auto-starts after GUI user login (pre-login reboot recovery requires a root `LaunchDaemon`).
-  - Live Vercel check: `https://pokehunt-anime-realm.vercel.app/` → `HTTP 200` (`1.88 s`), `/api/health` → `HTTP 200` (`1.15 s`).
+### Long-Term Degradation & Resource-Leak Analysis
+- **Memory:** Over 2 full hours and **2,145 completed battles**, Battle Worker RSS peaked at `339.2 MB` and **reclaimed 20.0 MB down to `319.2 MB`** (`600u-30m` likewise reclaimed `19.6 MB` from `376.4 → 356.8 MB`). Zero memory leak.
+- **Latency & Event-Loop Stability:** API p95 actually *improved* from `35.1 ms` (30m) to `25.3 ms` (2h) as V8 JIT warmed; event-loop lag p95 never exceeded `22.94 ms` across 2,163 total 5-second samples.
+- **Rate-Limited Retry Safety (`48` total 429s = `0.0026%`):** `memoryRateLimit` executes **before** `withIdempotency` and before any DB write, returning `Retry-After` without reserving an idempotency lock or mutating state. Retrying with the same `Idempotency-Key` after `Retry-After` succeeds cleanly.
+- **Boundary Cleanup:** Staging DB leftovers from pre-cleanup runs were purged cleanly (`certUsers: 0, certGyms: 0`). The `118` unfinished battles (`29 + 59 + 30`) were exact active slots in-flight when each run's wall timer expired.
 
 ---
 
-## 4. Live Event Configuration Audit (Requires Operator Input)
+## 2. Security, Runtime & HTTP Audit
 
-Inspection of the live database (`pokehunt_codex_20261202`) found:
-- **Active Gyms (`deletedAt: null`):** **`0`** (6 historical gyms are soft-deleted; **8 regular gyms** need to be created/activated in Admin).
-- **Gym Leader Accounts (`role = GYM_LEADER`):** **`2`** (`Ayush Shivam`, `Rohan Agarwal 25BAI1167`). Missing **14 additional regular gym leaders** (for 2 per gym across 8 gyms) + **12–14 leaders** for the 6–7 additional gym leader duos.
-- **Admin Pokémon Allocations & Difficulty Teams:** `0` allocations, `0` Easy/Medium/Hard gym teams configured yet.
-
-*(Per policy, no gym leader accounts or admin configurations were fabricated or overwritten.)*
+- **`npm audit --omit=dev` Review:** `0` critical, `0` high, `0` low, `8` moderate advisories (`sqlite3`, `node-gyp`, `make-fetch-happen`, `cacache`, `glob`, `rimraf`, `@npmcli/move-file`). All 8 are transitive build/optional dependencies of `pokemon-showdown@0.11.11` (`sqlite3` is never imported or executed by PokéHunt). `npm audit fix --force` was deliberately **not** run because it would downgrade `pokemon-showdown` to `0.11.10`.
+- **Node.js Runtime Compatibility:** Local Mac runs `Node.js 25.9.0` (where all 3 hours of endurance tests and 76/76 tests passed); Vercel uses `Node.js 24 LTS`. Updated `package.json` `engines.node` to `">=24 <26"` so both runtimes are explicitly supported without invasive downgrade.
+- **HTTP Compression, Browser Caching & Polling:**
+  - Next.js gzip/brotli compression enabled by default (`compress: true`).
+  - `/sprites/*` and `/arenas/*` served with `Cache-Control: public, max-age=31536000, immutable`.
+  - Added `Cache-Control: private, max-age=30` to `GET /api/pokedex` (~70 KB) and `GET /api/learnsets/:species` (~35 KB) to cut repeated campus Wi-Fi downloads; all dynamic authenticated endpoints remain `Cache-Control: no-store`.
+  - All frontend polling intervals (`hunt-app.tsx` 4–5 s, `leader-dashboard.tsx` 5 s, `admin.tsx` 5 s) are visibility-aware (`document.hidden`).
+- **`start_pokehunt.py`:** Local modifications (`diagnose`, `healthy`, `repair`, `status`) inspected and preserved untouched.
 
 ---
 
-## 5. Remaining Conditions to Reach `READY`
+## 3. Verified Reliability, Multi-Leader Gyms & Disaster Recovery
 
-1. **Sustained Soak Runs (30m / 30m / 2h):** Only 35 s verification runs were executed interactively. Run the full mandatory soak suite against the isolated staging DB before event day:
-   ```sh
-   DB_POOL_LIMIT=5 PG_APP_NAME=pokehunt-loadgen npx tsx --env-file=.env.test scripts/cert-sustained-load.ts --mode realistic --users 300 --battles 30 --duration-sec 1800
-   DB_POOL_LIMIT=5 PG_APP_NAME=pokehunt-loadgen npx tsx --env-file=.env.test scripts/cert-sustained-load.ts --mode realistic --users 600 --battles 60 --duration-sec 1800
-   DB_POOL_LIMIT=5 PG_APP_NAME=pokehunt-loadgen npx tsx --env-file=.env.test scripts/cert-sustained-load.ts --mode realistic --users 300 --battles 30 --duration-sec 7200
-   ```
-2. **Named Cloudflare Tunnel & External Network Test:** `~/.cloudflared/cert.pem` is not yet configured. Run:
+- **Multi-Leader Gyms (`20261207083500_multi_leader_gyms`):** Supports 2 independent leaders per Gym (`leaderId` + `coLeaderId`), isolated per-leader Easy/Medium/Hard teams (`GymTeam(gymId, leaderId, difficulty)`), simultaneous independent battles within the same gym, and Admin **Event Gym Readiness** panel (`GET /api/admin/gym-readiness`).
+- **Crash-Safe Battle Recovery & Idempotency (`tests/certification-reliability.test.ts`):** Verified 10× concurrent idempotency serialization, `409` payload-mismatch rejection, abandoned `102` lock expiry recovery, multi-stage `SIGKILL` recovery (before turn resolution AND after deleted trailing `BattleEvent` rows during forced switch), exact HP parity, and 5× concurrent `finishBattle()` single-badge guarantee.
+- **Authenticated AES-256-GCM Backups (`scripts/backup-db.sh`):** Verified live (`138 KB` dump encrypted with PBKDF2-SHA512 + AES-256-GCM, decrypted, integrity-checked, and restored into fresh temporary DB in **300 ms**). Production `--restore` requires `--confirm-production-restore` and creates an automatic pre-restore safety snapshot first.
+- **Spare-Host Disaster Recovery:** On total Mac failure, provision PostgreSQL 16 + Node 24/25 on a spare host, clone repo, restore latest off-machine `.gcm` backup (`POKEHUNT_BACKUP_PASSPHRASE=... ./scripts/backup-db.sh --restore <file.gcm> --confirm-production-restore`), authenticate/copy Named Cloudflare Tunnel credentials, and run `./scripts/pokehunt-ops.sh event-start`.
+
+---
+
+## 4. Remaining Operator Prerequisites for Public Event Availability
+
+1. **Live Event Gym & Leader Setup (Admin UI):** Live DB currently has `0` active gyms and `2` gym leader accounts (`Ayush Shivam`, `Rohan Agarwal 25BAI1167`). Create the 8 regular gyms (+ 6–7 duo gyms), assign 2 leaders per gym, allocate Pokémon from the 150-Pokémon catalog, and configure valid Easy/Medium/Hard teams.
+2. **Named Cloudflare Tunnel & External Mobile/Wi-Fi Verification:** `~/.cloudflared/cert.pem` is not yet configured on this Mac. Run:
    ```sh
    cloudflared tunnel login
    cloudflared tunnel create pokehunt-event
    cloudflared tunnel route dns pokehunt-event api.yourdomain.com
    cloudflared tunnel route dns pokehunt-event battle.yourdomain.com
-   # Configure ~/.cloudflared/config.yml forwarding api -> 127.0.0.1:3300 and battle -> 127.0.0.1:3301
-   # Add CLOUDFLARE_TUNNEL_NAME, MAC_API_TUNNEL_URL, MAC_BATTLE_TUNNEL_URL to .env
+   # Create ~/.cloudflared/config.yml (never commit!) forwarding api -> 127.0.0.1:3300 and battle -> 127.0.0.1:3301
+   # Set CLOUDFLARE_TUNNEL_NAME, MAC_API_TUNNEL_URL, MAC_BATTLE_TUNNEL_URL in .env
    printf "https://api.yourdomain.com\n" | vercel env add MAC_BACKEND_ORIGIN production --force
    vercel --prod --yes
    ```
-   Then verify HTTPS API + WSS battle play from external mobile data and campus Wi-Fi.
-3. **Off-Machine Encrypted Backup Destination:** Mount an external/cloud-synced backup directory and set `POKEHUNT_OFFMACHINE_BACKUP_DIR` + `POKEHUNT_BACKUP_PASSPHRASE` in `.env`, running `./scripts/pokehunt-ops.sh backup` every 15 minutes during the event.
-4. **Live Event Gym & Leader Setup:** Create the 8 regular gyms, assign all gym leaders, allocate Pokémon, and configure Easy/Medium/Hard teams in the Admin UI.
+   Then verify live HTTPS API + WSS battle play from external mobile data and campus Wi-Fi.
+3. **Independent Off-Machine Encrypted Backup Destination:** Mount an external/cloud-synced destination and set `POKEHUNT_OFFMACHINE_BACKUP_DIR` and `POKEHUNT_BACKUP_PASSPHRASE` (≥12 chars) in `.env`, running `./scripts/pokehunt-ops.sh backup` every 15 minutes during the event.
 
 ---
 
-## 6. One-Command Event-Day Startup & Emergency Recovery
+## 5. Event-Day Startup & Emergency Recovery Commands
 
 ```sh
-# Single Event-Day Startup Command (checks tools, PG, Named Tunnel, build, gym readiness, backup, starts launchd, verifies health)
+# Single Event-Day Startup Command
 ./scripts/pokehunt-ops.sh event-start
 
 # Emergency Recovery

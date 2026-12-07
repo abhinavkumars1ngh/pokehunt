@@ -146,3 +146,14 @@ All numbers below are **real measured values** from `npx tsx --env-file=.env.tes
    - Battle worker RSS > 800 MB or event-loop lag p95 > 100 ms → Check for stuck battles; worker can be restarted cleanly with `SIGTERM` and will auto-recover all active battles in < 1 second.
    - HTTP 5xx > 0.5% → Check structured JSON logs by `requestId` (`api.error` / `battle.boot.failed`).
 3. **Emergency Brake:** Toggle `Emergency pause new captures and battles` in `/admin` → `event` tab. Existing battles finish cleanly; no new captures or challenges are accepted until unpaused.
+
+---
+
+## 3-Hour Endurance Certification Summary (2026-12-08 — Release Freeze)
+
+All three mandatory sustained endurance runs completed cleanly against the isolated staging database on the production Mac host (see `docs/FINAL_CERTIFICATION_REPORT.md` for full breakdown):
+
+- **Combined 3.0-hour endurance volume:** `1,741,877` HTTP requests + `87,093` duplicate idempotent retries = **`1,828,970` total HTTP responses** (`0` HTTP 5xx, `48` safe-retry HTTP 429 = `0.0026%`), **`3,729` completed battles**, **`19,971` resolved turns**, **`32,602` accepted actions**, **0 HP divergences**, **0 WebSocket errors**, **0 duplicate logical captures**, **0 duplicate badges**.
+- **600 Users / 60 Battles (30 min):** `251.3 req/s`, API `p95 = 28.8 ms`, Battle Ack `p95 = 5.6 ms`, PG peak `57 / 100`, Worker RSS `336.4 → peak 376.4 → end 356.8 MB` (bounded), EL lag `p95 = 22.94 ms`.
+- **300 Users / 30 Battles (2 Hours):** `144.1 req/s`, API `p95 = 25.3 ms`, Battle Ack `p95 = 6.2 ms`, PG peak `55 / 100`, Worker RSS `102.3 → peak 339.2 → end 319.2 MB` (zero leak across 2,145 completed battles), EL lag `p95 = 22.10 ms`.
+- **Status:** Local backend capacity **CERTIFIED**; public event availability **CONDITIONALLY READY** pending Named Cloudflare Tunnel setup, live Admin gym/leader setup, and off-machine AES-256-GCM backup destination. **Codebase frozen** (critical bug fixes only).

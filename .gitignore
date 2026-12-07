@@ -10,3 +10,7 @@ playwright-report/
 .next-*/
 .hosting/
 .vercel
+
+# Local raw endurance benchmark artifacts (never commit raw runs)
+benchmark-results/
+docs/certification-load-progress.json

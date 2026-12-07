@@ -185,6 +185,8 @@ async function handle(req: NextRequest) {
             orderBy: { species: { num: "asc" } },
           }),
         ),
+        200,
+        { "Cache-Control": "private, max-age=30" },
       );
     if (route === "collection") {
       const [event, captures] = await Promise.all([
@@ -260,7 +262,7 @@ async function handle(req: NextRequest) {
           };
         },
       );
-      return json(payload);
+      return json(payload, 200, { "Cache-Control": "private, max-age=30" });
     }
     if (
       path[0] === "learnsets" &&
