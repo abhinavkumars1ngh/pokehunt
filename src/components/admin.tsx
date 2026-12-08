@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./hunt-app";
 import eligibleSpecies from "../lib/gym-eligible-species.json";
+import { OfficialGymsAdminPanel, TeamRocketAdminPanel } from "./official-admin";
 const gymEligible = new Set(eligibleSpecies);
 type Overview = {
   event: {
@@ -150,14 +151,20 @@ export function Admin() {
         <p>Manage encounters, event phases, people and gyms.</p>
       </div>
       <div className="filters">
-        {["encounters", "event", "people", "gyms", "allocations", "monitor", "audit"].map(
+        {["official-gyms", "team-rocket", "people", "encounters", "event", "gyms", "allocations", "monitor", "audit"].map(
           (t) => (
             <button
               className={tab === t ? "" : "secondary"}
               key={t}
               onClick={() => setTab(t)}
             >
-              {t}
+              {t === "official-gyms"
+                ? "Official Gyms"
+                : t === "team-rocket"
+                  ? "Team Rocket"
+                  : t === "gyms"
+                    ? "Legacy Gyms"
+                    : t}
             </button>
           ),
         )}
@@ -713,8 +720,18 @@ export function Admin() {
                       })
                     }
                   >
-                    {["TRAINER", "GYM_LEADER", "ADMIN"].map((r) => (
-                      <option key={r}>{r}</option>
+                    {["TRAINER", "GYM_LEADER", "SUB_LEADER", "TEAM_ROCKET_MEMBER", "ADMIN"].map((r) => (
+                      <option key={r} value={r}>
+                        {r === "SUB_LEADER"
+                          ? "Sub Leader"
+                          : r === "TEAM_ROCKET_MEMBER"
+                            ? "Team Rocket Member"
+                            : r === "GYM_LEADER"
+                              ? "Gym Leader"
+                              : r === "ADMIN"
+                                ? "Administrator"
+                                : "Trainer"}
+                      </option>
                     ))}
                   </select>
                   <label className="inline">
@@ -770,6 +787,12 @@ export function Admin() {
                 </div>
               ))}
             </section>
+          )}
+          {tab === "official-gyms" && (
+            <OfficialGymsAdminPanel users={data.users} species={data.species} />
+          )}
+          {tab === "team-rocket" && (
+            <TeamRocketAdminPanel users={data.users} species={data.species} />
           )}
           {tab === "gyms" && (
             <>

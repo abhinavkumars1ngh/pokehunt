@@ -64,6 +64,22 @@ import {
   saveGymDifficultyTeam,
   updateGymDifficultyMemberMoveset,
 } from "@/lib/gym-teams";
+import {
+  OFFICIAL_GYM_DEFINITIONS,
+  OFFICIAL_TEAM_SIZE,
+  activateSubLeader,
+  allocateSpeciesToGym,
+  assignSubLeaderEligibility,
+  assignTeamRocketMember,
+  endSubLeaderSubstitution,
+  ensureOfficialGymsSeeded,
+  getOfficialEventReadiness,
+  getOfficialGymMeta,
+  getOfficialGymTeamsSummary,
+  resolveRepresentativeAuthorization,
+  revokeGymAllocation,
+  saveOfficialGymTeam,
+} from "@/lib/official-gyms";
 import { Dex } from "pokemon-showdown";
 import type { PokemonSet } from "pokemon-showdown/dist/sim/teams";
 export const runtime = "nodejs";
@@ -159,10 +175,23 @@ async function handle(req: NextRequest) {
         db.userBadge.findMany({
           where: { userId: user.id },
           include: {
-            gym: { select: { name: true, badgeName: true, type: true } },
+            gym: {
+              select: {
+                name: true,
+                badgeName: true,
+                type: true,
+                category: true,
+                officialCode: true,
+              },
+            },
           },
         }),
       ]);
+      const officialBadgeCodes = new Set(
+        badges
+          .filter((b) => b.gym.category === "OFFICIAL_GYM" && b.gym.officialCode)
+          .map((b) => b.gym.officialCode!),
+      );
       return json({
         user: {
           id: user.id,
@@ -174,6 +203,12 @@ async function handle(req: NextRequest) {
         captureCount,
         points: pointsAgg._sum.amount ?? 0,
         badges,
+        officialBadgeCount: officialBadgeCodes.size,
+        officialBadgesTotal: OFFICIAL_GYM_DEFINITIONS.length,
+        officialBadgeCatalog: OFFICIAL_GYM_DEFINITIONS.map((d) => ({
+          ...d,
+          earned: officialBadgeCodes.has(d.code),
+        })),
       });
     }
     if (route === "pokedex")
@@ -504,21 +539,130 @@ async function handle(req: NextRequest) {
     }
     if (route === "gyms")
       return json(
-        await sharedCache.getOrLoad("gyms:list", 5000, () =>
-          db.gym.findMany({
-            where: { deletedAt: null },
-            select: {
-              id: true,
-              name: true,
-              type: true,
-              description: true,
-              badgeName: true,
-              available: true,
-              reward: true,
-              cooldownMinutes: true,
-            },
-          }),
-        ),
+        await sharedCache.getOrLoad("gyms:list", 3000, async () => {
+          await ensureOfficialGymsSeeded();
+          const [gyms, activeBattles, activeSubs, rocketMembers] = await Promise.all([
+            db.gym.findMany({
+              where: { deletedAt: null },
+              select: {
+                id: true,
+                category: true,
+                officialCode: true,
+                name: true,
+                type: true,
+                description: true,
+                badgeName: true,
+                available: true,
+                leaderId: true,
+                coLeaderId: true,
+                leader1Available: true,
+                leader2Available: true,
+                reward: true,
+                cooldownMinutes: true,
+                officialTeams: {
+                  select: {
+                    difficulty: true,
+                    slots: { select: { id: true } },
+                  },
+                },
+              },
+            }),
+            db.battle.findMany({
+              where: { status: { in: ["QUEUED", "ACTIVE"] } },
+              select: { gymId: true, leaderPosition: true },
+            }),
+            db.subLeaderAssignment.findMany({
+              where: { status: "ACTIVE" },
+              select: { gymId: true, position: true },
+            }),
+            db.teamRocketMembership.groupBy({
+              by: ["gymId"],
+              where: { active: true },
+              _count: { _all: true },
+            }),
+          ]);
+          const orderIdx = new Map(OFFICIAL_GYM_DEFINITIONS.map((d, i) => [d.code, i]));
+          const rocketCountMap = new Map(rocketMembers.map((r) => [r.gymId, r._count._all]));
+
+          return gyms
+            .map((g) => {
+              const badgeMeta = getOfficialGymMeta(g.officialCode);
+              if (g.category === "OFFICIAL_GYM") {
+                const hasReadyTeam = g.officialTeams.some(
+                  (t) => t.slots.length === OFFICIAL_TEAM_SIZE,
+                );
+                const pos1Staffed =
+                  Boolean(g.leaderId) ||
+                  activeSubs.some((s) => s.gymId === g.id && s.position === 1);
+                const pos2Staffed =
+                  Boolean(g.coLeaderId) ||
+                  activeSubs.some((s) => s.gymId === g.id && s.position === 2);
+                const pos1Busy = activeBattles.some(
+                  (b) => b.gymId === g.id && b.leaderPosition === 1,
+                );
+                const pos2Busy = activeBattles.some(
+                  (b) => b.gymId === g.id && b.leaderPosition === 2,
+                );
+                const totalSlots = (pos1Staffed ? 1 : 0) + (pos2Staffed ? 1 : 0);
+                const openSlots =
+                  (pos1Staffed && g.leader1Available && !pos1Busy ? 1 : 0) +
+                  (pos2Staffed && g.leader2Available && !pos2Busy ? 1 : 0);
+                let availabilityLabel = "Temporarily closed";
+                if (!hasReadyTeam || totalSlots === 0) {
+                  availabilityLabel = "Gym not configured";
+                } else if (!g.available) {
+                  availabilityLabel = "Temporarily closed";
+                } else if (openSlots === 0 && (pos1Busy || pos2Busy)) {
+                  availabilityLabel = "Both leaders busy";
+                } else if (openSlots > 0) {
+                  availabilityLabel = `${openSlots}/2 leaders available`;
+                } else {
+                  availabilityLabel = "Temporarily closed";
+                }
+                return {
+                  id: g.id,
+                  category: g.category,
+                  officialCode: g.officialCode,
+                  name: g.name,
+                  type: g.type,
+                  description: g.description,
+                  badgeName: g.badgeName,
+                  badgeMeta,
+                  available: g.available && hasReadyTeam && totalSlots > 0,
+                  openSlots,
+                  totalSlots,
+                  availabilityLabel,
+                  reward: g.reward,
+                  cooldownMinutes: g.cooldownMinutes,
+                };
+              }
+              const memberCount = rocketCountMap.get(g.id) ?? 0;
+              return {
+                id: g.id,
+                category: g.category,
+                officialCode: g.officialCode,
+                name: g.name,
+                type: g.type,
+                description: g.description,
+                badgeName: g.badgeName,
+                badgeMeta,
+                available: g.available,
+                openSlots: g.available ? Math.max(1, memberCount) : 0,
+                totalSlots: Math.max(1, memberCount),
+                availabilityLabel: g.available ? "Encounter active" : "Offline",
+                reward: g.reward,
+                cooldownMinutes: g.cooldownMinutes,
+              };
+            })
+            .sort((a, b) => {
+              if (a.category === "OFFICIAL_GYM" && b.category !== "OFFICIAL_GYM") return -1;
+              if (a.category !== "OFFICIAL_GYM" && b.category === "OFFICIAL_GYM") return 1;
+              if (a.officialCode && b.officialCode) {
+                return (orderIdx.get(a.officialCode) ?? 99) - (orderIdx.get(b.officialCode) ?? 99);
+              }
+              return a.name.localeCompare(b.name);
+            });
+        }),
       );
     if (path[0] === "gyms" && path[2] === "challenge" && method === "POST") {
       await rateLimit(`gym-code:${user.id}`, 8);
@@ -540,21 +684,39 @@ async function handle(req: NextRequest) {
             const gym = await tx.gym.findUniqueOrThrow({
               where: { id: path[1] },
             });
-            ensure(
-              gym.available && (gym.leaderId || gym.coLeaderId),
-              "This Gym Leader is unavailable.",
+            const [activeSubs, rocketMembers] = await Promise.all([
+              tx.subLeaderAssignment.findMany({
+                where: { gymId: gym.id, status: "ACTIVE" },
+                select: { userId: true },
+              }),
+              tx.teamRocketMembership.findMany({
+                where: { gymId: gym.id, active: true },
+                select: { userId: true },
+              }),
+            ]);
+            const repIds = Array.from(
+              new Set(
+                [
+                  gym.leaderId,
+                  gym.coLeaderId,
+                  ...activeSubs.map((s) => s.userId),
+                  ...rocketMembers.map((m) => m.userId),
+                ].filter(Boolean) as string[],
+              ),
             );
-            const validCodes = [gym.leaderId, gym.coLeaderId]
-              .filter(Boolean)
-              .map((lid) => gymEntryCode(gym.id, lid!));
+            ensure(
+              gym.available && repIds.length > 0,
+              "This establishment is currently unavailable.",
+            );
+            const validCodes = repIds.map((lid) => gymEntryCode(gym.id, lid));
             ensure(
               validCodes.includes(String(body.code ?? "")),
-              "Ask the gym leader for the current six-digit code.",
+              "Ask the gym representative for the current six-digit code.",
               403,
             );
             ensure(
-              gym.leaderId !== user.id && gym.coLeaderId !== user.id,
-              "You cannot challenge yourself.",
+              !repIds.includes(user.id),
+              "You cannot challenge an establishment you represent.",
             );
             const team = await tx.team.findFirst({
               where: { userId: user.id, active: true },
@@ -608,21 +770,38 @@ async function handle(req: NextRequest) {
         }),
       );
     if (path[0] === "gym-leader") {
-      requireRole(user, "GYM_LEADER", "ADMIN");
-      const gym = await db.gym.findFirst({
-        where: {
-          deletedAt: null,
-          OR: [{ leaderId: user.id }, { coLeaderId: user.id }],
-        },
-      });
-      ensure(gym, "No gym is assigned to your account.", 404);
+      requireRole(user, "GYM_LEADER", "SUB_LEADER", "TEAM_ROCKET_MEMBER", "ADMIN");
+      const repAuth = await resolveRepresentativeAuthorization(user.id);
+      if (route === "gym-leader/dashboard" && !repAuth.authorized && !repAuth.establishmentId) {
+        return json({
+          auth: repAuth,
+          entryCode: "",
+          gym: null,
+          gymAllocations: [],
+          officialTeams: null,
+          collection: [],
+          difficultyTeams: null,
+          rosterDetails: [],
+          battleHistory: [],
+          challenges: [],
+        });
+      }
+      if (route !== "gym-leader/dashboard") {
+        ensure(repAuth.authorized && repAuth.establishmentId, repAuth.reason || "Not authorized to represent an establishment.", 403);
+      }
+      const gym = repAuth.establishmentId
+        ? await db.gym.findFirst({
+            where: { id: repAuth.establishmentId, deletedAt: null },
+          })
+        : null;
+      ensure(gym, repAuth.reason || "No gym is assigned to your account.", 404);
       if (route === "gym-leader/dashboard") {
-        const [event, captures, poolEntries, battleHistory] = await Promise.all([
+        const [event, gymAllocRows, poolEntries, battleHistory] = await Promise.all([
           db.event.findUnique({ where: { id: "campus" } }),
-          db.capture.findMany({
-            where: { userId: user.id, revokedAt: null },
+          db.gymPokemonAllocation.findMany({
+            where: { gymId: gym.id, revokedAt: null },
             include: { species: true },
-            orderBy: { createdAt: "desc" },
+            orderBy: { createdAt: "asc" },
           }),
           db.eventPokemon.findMany({
             where: { eventId: "campus" },
@@ -647,13 +826,41 @@ async function handle(req: NextRequest) {
         const categoryBySpecies = new Map(
           poolEntries.map((p) => [p.speciesId, p.gymCategory]),
         );
+        const gymAllocations = gymAllocRows.map((a) => ({
+          id: a.id,
+          speciesId: a.speciesId,
+          gymCategory: categoryBySpecies.get(a.speciesId) || a.species.types[0] || "",
+          species: a.species,
+          matchup: analyzePokemonMatchup(a.speciesId, rules.generation),
+        }));
+
+        const officialTeams =
+          gym.category === "OFFICIAL_GYM"
+            ? await getOfficialGymTeamsSummary(gym.id, rules)
+            : null;
+
+        // Only expose legacy personal/allocated collection for LEGACY gyms — NEVER mix personal captures into OFFICIAL_GYM or TEAM_ROCKET!
+        const captures =
+          gym.category === "LEGACY"
+            ? await db.capture.findMany({
+                where: { userId: user.id, revokedAt: null },
+                include: { species: true },
+                orderBy: { createdAt: "desc" },
+              })
+            : [];
+        const difficultyTeams =
+          gym.category === "LEGACY"
+            ? await getLeaderDifficultyTeamsSummary(gym.id, user.id, rules)
+            : null;
+
         precomputeEventLearnsets(
-          Array.from(new Set([...gym.roster, ...captures.map((c) => c.speciesId)])),
-          rules,
-        );
-        const difficultyTeams = await getLeaderDifficultyTeamsSummary(
-          gym.id,
-          user.id,
+          Array.from(
+            new Set([
+              ...gym.roster,
+              ...gymAllocRows.map((a) => a.speciesId),
+              ...captures.map((c) => c.speciesId),
+            ]),
+          ),
           rules,
         );
         const collection = captures.map((c) => {
@@ -674,7 +881,11 @@ async function handle(req: NextRequest) {
         });
         const customMap = parseGymCustomMovesets(gym.customMovesets);
         const dex = Dex.forGen(rules.generation);
-        const rosterDetails = gym.roster.map((spId) => {
+        const rosterSpecies =
+          gymAllocRows.length > 0
+            ? gymAllocRows.map((a) => a.speciesId)
+            : gym.roster;
+        const rosterDetails = rosterSpecies.map((spId) => {
           const idNorm = toId(spId);
           const sp = dex.species.get(idNorm);
           let set: PokemonSet;
@@ -696,20 +907,34 @@ async function handle(req: NextRequest) {
             matchup: analyzePokemonMatchup(idNorm, rules.generation),
           };
         });
+        const badgeMeta = getOfficialGymMeta(gym.officialCode);
+        const positionAvailable =
+          gym.category === "OFFICIAL_GYM"
+            ? repAuth.leaderPosition === 1
+              ? gym.leader1Available
+              : repAuth.leaderPosition === 2
+                ? gym.leader2Available
+                : false
+            : gym.available;
         return json({
-          entryCode: gymEntryCode(gym.id, user.id),
-          gym,
+          auth: repAuth,
+          entryCode: repAuth.authorized ? gymEntryCode(gym.id, user.id) : "",
+          gym: { ...gym, badgeMeta, positionAvailable },
           rules,
+          gymAllocations,
+          officialTeams,
           collection,
           difficultyTeams,
           rosterDetails,
           battleHistory,
-          challenges: await db.challenge.findMany({
-            where: { gymId: gym.id },
-            include: { battle: { select: { id: true, status: true, difficulty: true } } },
-            orderBy: { createdAt: "asc" },
-            take: 100,
-          }),
+          challenges: repAuth.authorized
+            ? await db.challenge.findMany({
+                where: { gymId: gym.id },
+                include: { battle: { select: { id: true, status: true, difficulty: true } } },
+                orderBy: { createdAt: "asc" },
+                take: 100,
+              })
+            : [],
         });
       }
       if (route === "gym-leader/preferences" && method === "PATCH") {
@@ -726,6 +951,11 @@ async function handle(req: NextRequest) {
         );
       }
       if (path[1] === "difficulty-teams" && path[2]) {
+        ensure(
+          gym.category !== "OFFICIAL_GYM",
+          "Official gym difficulty teams are administrator-controlled and cannot be modified by gym representatives.",
+          403,
+        );
         const difficulty = z
           .enum(["EASY", "MEDIUM", "HARD"])
           .parse(path[2].toUpperCase());
@@ -802,20 +1032,43 @@ async function handle(req: NextRequest) {
         }
       }
       if (route === "gym-leader/availability" && method === "PATCH") {
+        const nextAvail = z.boolean().parse(body.available);
         const updated = await db.gym.update({
           where: { id: gym.id },
-          data: { available: z.boolean().parse(body.available) },
+          data:
+            gym.category === "OFFICIAL_GYM" && repAuth.leaderPosition === 1
+              ? { leader1Available: nextAvail }
+              : gym.category === "OFFICIAL_GYM" && repAuth.leaderPosition === 2
+                ? { leader2Available: nextAvail }
+                : { available: nextAvail },
         });
         sharedCache.invalidate("gyms:");
         return json(updated);
       }
       if (route === "gym-leader/team" && method === "PATCH") {
+        ensure(
+          gym.category !== "OFFICIAL_GYM",
+          "Official gym teams are administrator-controlled. Select Easy, Medium, or Hard when accepting a battle.",
+          403,
+        );
         const input = z
           .object({
             speciesIds: z.array(id).min(1).max(6),
             expectedVersion: z.number().int().min(0).optional(),
           })
           .parse(body);
+        if (gym.category === "TEAM_ROCKET") {
+          const activeAllocs = await db.gymPokemonAllocation.findMany({
+            where: { gymId: gym.id, revokedAt: null },
+            select: { speciesId: true },
+          });
+          const allowed = new Set(activeAllocs.map((a) => toId(a.speciesId)));
+          ensure(
+            input.speciesIds.every((s) => allowed.has(toId(s))),
+            "Team Rocket members may only use Pokémon allotted to their assigned encounter.",
+            403,
+          );
+        }
         return json(
           await updateGymTeam(user.id, input.speciesIds, input.expectedVersion),
         );
@@ -825,6 +1078,11 @@ async function handle(req: NextRequest) {
         path[2] &&
         path[3] === "moveset"
       ) {
+        ensure(
+          gym.category !== "OFFICIAL_GYM",
+          "Official gym movesets are managed as part of the administrator-defined difficulty teams.",
+          403,
+        );
         const speciesId = id.parse(path[2]);
         if (method === "PATCH" && path.length === 4) {
           const input = z
@@ -881,14 +1139,18 @@ async function handle(req: NextRequest) {
               gymBattlesOpen(event),
               "Battles are not open.",
             );
+            // Lock establishment row to serialize concurrent substitution & battle acceptance
+            await tx.$queryRaw`SELECT id FROM "Gym" WHERE id=${gym.id} FOR UPDATE`;
+            const txAuth = await resolveRepresentativeAuthorization(user.id, tx);
+            ensure(
+              txAuth.authorized && txAuth.establishmentId === gym.id,
+              txAuth.reason || "You are not currently authorized to accept challenges for this establishment.",
+              403,
+            );
             const freshGym = await tx.gym.findUniqueOrThrow({
               where: { id: gym.id },
             });
-            ensure(
-              (freshGym.leaderId === user.id || freshGym.coLeaderId === user.id) &&
-                freshGym.available,
-              "Gym is unavailable.",
-            );
+            ensure(freshGym.available, "Gym is currently closed.", 400);
             const trainer = await tx.user.findUniqueOrThrow({
               where: { id: challenge.trainerId },
             });
@@ -899,10 +1161,16 @@ async function handle(req: NextRequest) {
             const active = await tx.battle.findFirst({
               where: {
                 status: { in: ["QUEUED", "ACTIVE"] },
-                OR: [{ leaderId: user.id }, { trainerId: challenge.trainerId }],
+                OR: [
+                  { leaderId: user.id },
+                  { trainerId: challenge.trainerId },
+                  ...(txAuth.leaderPosition !== null
+                    ? [{ gymId: freshGym.id, leaderPosition: txAuth.leaderPosition }]
+                    : []),
+                ],
               },
             });
-            ensure(!active, "One of the players is already battling.");
+            ensure(!active, "One of the players or this leader position is already in an active battle.", 409);
             const team = await tx.team.findFirst({
               where: { userId: challenge.trainerId, active: true },
               include: { members: { orderBy: { position: "asc" } } },
@@ -920,76 +1188,164 @@ async function handle(req: NextRequest) {
             const chosenDifficulty =
               requestedDifficulty ?? freshGym.defaultDifficulty ?? "MEDIUM";
 
-            const savedDifficultyTeam = await tx.gymTeam.findUnique({
-              where: {
-                gymId_leaderId_difficulty: {
-                  gymId: freshGym.id,
-                  leaderId: user.id,
-                  difficulty: chosenDifficulty,
-                },
-              },
-              include: {
-                members: {
-                  orderBy: { position: "asc" },
-                  include: { capture: true },
-                },
-              },
-            });
-
             let leaderSets: PokemonSet[];
-            if (savedDifficultyTeam && savedDifficultyTeam.members.length > 0) {
+            let chosenTeamVersion: number | null = null;
+
+            if (freshGym.category === "OFFICIAL_GYM") {
+              // Official Gyms MUST use the shared 3-Pokémon admin-configured OfficialGymTeam!
+              const officialTeam = await tx.officialGymTeam.findUnique({
+                where: {
+                  gymId_difficulty: {
+                    gymId: freshGym.id,
+                    difficulty: chosenDifficulty,
+                  },
+                },
+                include: {
+                  slots: {
+                    orderBy: { position: "asc" },
+                    include: { allocation: true },
+                  },
+                },
+              });
               ensure(
-                savedDifficultyTeam.members.every(
-                  (m) => m.capture.userId === user.id && m.capture.revokedAt === null,
-                ),
-                `Your ${chosenDifficulty} team contains unavailable or revoked Pokémon.`,
+                officialTeam && officialTeam.slots.length === OFFICIAL_TEAM_SIZE,
+                `${freshGym.name} ${chosenDifficulty} Team is not ready (${officialTeam?.slots.length ?? 0}/${OFFICIAL_TEAM_SIZE} Pokémon configured).`,
                 400,
               );
-              leaderSets = savedDifficultyTeam.members.map((m) => {
+              ensure(
+                officialTeam.slots.every(
+                  (s) => s.allocation.gymId === freshGym.id && s.allocation.revokedAt === null,
+                ),
+                `${freshGym.name} ${chosenDifficulty} Team contains unallocated or revoked Pokémon.`,
+                403,
+              );
+              leaderSets = officialTeam.slots.map((s) => {
                 const validated = validatePokemonMoveset(
-                  m.capture.speciesId,
-                  m.moves.length ? m.moves : m.capture.moves,
+                  s.allocation.speciesId,
+                  s.moves,
                   rules,
-                  m.ability ?? m.capture.ability,
+                  s.ability ?? undefined,
                 );
                 return validated.set;
               });
-              validateTeamWithRules(leaderSets, rules);
-            } else {
-              // If the leader explicitly selected an unconfigured difficulty, block with a clear message
-              if (requestedDifficulty) {
-                ensure(
-                  false,
-                  `Your ${requestedDifficulty} team is not configured yet. Add at least ${rules.minTeam} Pokémon first.`,
-                  400,
+              validateTeamWithRules(leaderSets, {
+                ...rules,
+                minTeam: OFFICIAL_TEAM_SIZE,
+                maxTeam: OFFICIAL_TEAM_SIZE,
+              });
+              chosenTeamVersion = officialTeam.version;
+            } else if (freshGym.category === "TEAM_ROCKET") {
+              // Team Rocket encounters MUST only use Pokémon allotted to THIS specific encounter!
+              const activeAllocs = await tx.gymPokemonAllocation.findMany({
+                where: { gymId: freshGym.id, revokedAt: null },
+                orderBy: { createdAt: "asc" },
+              });
+              ensure(
+                activeAllocs.length > 0,
+                `${freshGym.name} has no allotted Pokémon configured yet.`,
+                400,
+              );
+              const allowedSpecies = new Set(activeAllocs.map((a) => toId(a.speciesId)));
+              const customMap = parseGymCustomMovesets(freshGym.customMovesets);
+              const rawTeam = Array.isArray(freshGym.team)
+                ? (freshGym.team as unknown as PokemonSet[])
+                : [];
+              if (
+                rawTeam.length > 0 &&
+                rawTeam.every((s) => allowedSpecies.has(toId(s.species)))
+              ) {
+                leaderSets = rawTeam.map((s) =>
+                  resolveGymPokemonSet(toId(s.species), customMap, rules),
                 );
+              } else {
+                leaderSets = activeAllocs
+                  .slice(0, Math.min(6, rules.maxTeam))
+                  .map((a) => resolveGymPokemonSet(toId(a.speciesId), customMap, rules));
               }
-              leaderSets = freshGym.team as unknown as PokemonSet[];
               validateTeamWithRules(leaderSets, rules);
               ensure(
-                leaderSets.every((s) =>
-                  freshGym.roster.map(toId).includes(toId(s.species)),
-                ),
-                "Gym team is outside its approved roster.",
+                leaderSets.every((s) => allowedSpecies.has(toId(s.species))),
+                "Team Rocket battle team contains non-allotted Pokémon.",
+                403,
               );
+              chosenTeamVersion = freshGym.teamVersion;
+            } else {
+              // Legacy gym fallback (preserves all existing legacy tests!)
+              const savedDifficultyTeam = await tx.gymTeam.findUnique({
+                where: {
+                  gymId_leaderId_difficulty: {
+                    gymId: freshGym.id,
+                    leaderId: user.id,
+                    difficulty: chosenDifficulty,
+                  },
+                },
+                include: {
+                  members: {
+                    orderBy: { position: "asc" },
+                    include: { capture: true },
+                  },
+                },
+              });
+              if (savedDifficultyTeam && savedDifficultyTeam.members.length > 0) {
+                ensure(
+                  savedDifficultyTeam.members.every(
+                    (m) => m.capture.userId === user.id && m.capture.revokedAt === null,
+                  ),
+                  `Your ${chosenDifficulty} team contains unavailable or revoked Pokémon.`,
+                  400,
+                );
+                leaderSets = savedDifficultyTeam.members.map((m) => {
+                  const validated = validatePokemonMoveset(
+                    m.capture.speciesId,
+                    m.moves.length ? m.moves : m.capture.moves,
+                    rules,
+                    m.ability ?? m.capture.ability,
+                  );
+                  return validated.set;
+                });
+                validateTeamWithRules(leaderSets, rules);
+                chosenTeamVersion = savedDifficultyTeam.version;
+              } else {
+                if (requestedDifficulty) {
+                  ensure(
+                    false,
+                    `Your ${requestedDifficulty} team is not configured yet. Add at least ${rules.minTeam} Pokémon first.`,
+                    400,
+                  );
+                }
+                leaderSets = freshGym.team as unknown as PokemonSet[];
+                validateTeamWithRules(leaderSets, rules);
+                ensure(
+                  leaderSets.every((s) =>
+                    freshGym.roster.map(toId).includes(toId(s.species)),
+                  ),
+                  "Gym team is outside its approved roster.",
+                );
+              }
             }
+
             await tx.challenge.update({
               where: { id: challenge.id },
               data: { status: "ACCEPTED" },
             });
-              return tx.battle.create({
-                data: {
-                  challengeId: challenge.id,
-                  gymId: gym.id,
-                  trainerId: challenge.trainerId,
-                  leaderId: user.id,
-                  trainerTeam: asJson(structuredClone(sets)),
-                  leaderTeam: asJson(structuredClone(leaderSets)),
-                  difficulty: chosenDifficulty,
-                  battleFormat: rules.battleFormat,
-                  rulesSnapshot: asJson(rules),
-                },
-              });
+            return tx.battle.create({
+              data: {
+                challengeId: challenge.id,
+                gymId: freshGym.id,
+                trainerId: challenge.trainerId,
+                leaderId: user.id,
+                trainerTeam: asJson(structuredClone(sets)),
+                leaderTeam: asJson(structuredClone(leaderSets)),
+                difficulty: chosenDifficulty,
+                establishmentCategory: freshGym.category,
+                officialGymCode: freshGym.officialCode,
+                representativeRole: user.role,
+                leaderPosition: txAuth.leaderPosition,
+                teamVersion: chosenTeamVersion,
+                battleFormat: rules.battleFormat,
+                rulesSnapshot: asJson(rules),
+              },
+            });
             }),
         );
         if (replayed) metrics.recordIdempotentReplay();
@@ -1150,8 +1506,251 @@ async function handle(req: NextRequest) {
         const reason = z.string().trim().min(5).max(300).parse(body.reason);
         return json(await revokeAdminAllocation(user.id, captureId, reason));
       }
+      if (route === "admin/official-overview" && method === "GET") {
+        return json(await getOfficialEventReadiness());
+      }
+      if (
+        path[1] === "official-gyms" &&
+        path[2] &&
+        path[3] === "leaders" &&
+        method === "POST"
+      ) {
+        const gymId = id.parse(path[2]);
+        const input = z
+          .object({
+            leaderId: id.nullable().optional(),
+            coLeaderId: id.nullable().optional(),
+            available: z.boolean().optional(),
+            leader1Available: z.boolean().optional(),
+            leader2Available: z.boolean().optional(),
+          })
+          .parse(body);
+        const updated = await transaction(async (tx) => {
+          const gym = await tx.gym.findFirst({
+            where: { id: gymId, deletedAt: null, category: "OFFICIAL_GYM" },
+          });
+          ensure(gym, "Official gym not found.", 404);
+          const nextL1 = input.leaderId !== undefined ? input.leaderId : gym.leaderId;
+          const nextL2 = input.coLeaderId !== undefined ? input.coLeaderId : gym.coLeaderId;
+          ensure(
+            !nextL1 || !nextL2 || nextL1 !== nextL2,
+            "Gym Leader 1 and Gym Leader 2 must be two different accounts.",
+          );
+          for (const lid of [nextL1, nextL2]) {
+            if (!lid) continue;
+            const u = await tx.user.findUnique({ where: { id: lid } });
+            ensure(
+              u && ["GYM_LEADER", "ADMIN"].includes(u.role) && !u.disabled,
+              "Assigned leader must have an active Gym Leader or Admin account.",
+            );
+          }
+          const saved = await tx.gym.update({
+            where: { id: gym.id },
+            data: {
+              ...(input.leaderId !== undefined ? { leaderId: input.leaderId } : {}),
+              ...(input.coLeaderId !== undefined ? { coLeaderId: input.coLeaderId } : {}),
+              ...(input.available !== undefined ? { available: input.available } : {}),
+              ...(input.leader1Available !== undefined
+                ? { leader1Available: input.leader1Available }
+                : {}),
+              ...(input.leader2Available !== undefined
+                ? { leader2Available: input.leader2Available }
+                : {}),
+            },
+          });
+          await tx.audit.create({
+            data: {
+              actorId: user.id,
+              action: "official_gym.leaders.updated",
+              targetId: gym.id,
+              reason: `L1=${nextL1 ?? "none"}, L2=${nextL2 ?? "none"}, open=${saved.available}`,
+            },
+          });
+          return saved;
+        });
+        sharedCache.invalidate("gyms:");
+        invalidateUserCache();
+        return json(updated);
+      }
+      if (path[1] === "gyms" && path[2] && path[3] === "allocations") {
+        const gymId = id.parse(path[2]);
+        if (method === "POST" && path.length === 4) {
+          const input = z
+            .object({
+              speciesIds: z.array(id).min(1).max(50),
+              reason: z.string().trim().max(300).optional(),
+              allowTypeException: z.boolean().optional(),
+            })
+            .parse(body);
+          const result = await allocateSpeciesToGym(user.id, gymId, input.speciesIds, {
+            reason: input.reason,
+            allowTypeException: input.allowTypeException,
+          });
+          sharedCache.invalidate("gyms:");
+          return json(result);
+        }
+        if (method === "DELETE" && path[4]) {
+          const allocationId = id.parse(path[4]);
+          const reason =
+            typeof body?.reason === "string" && body.reason.trim()
+              ? body.reason.trim().slice(0, 300)
+              : "Admin removed gym allocation";
+          const result = await revokeGymAllocation(user.id, gymId, allocationId, reason);
+          sharedCache.invalidate("gyms:");
+          return json(result);
+        }
+      }
+      if (
+        path[1] === "official-gyms" &&
+        path[2] &&
+        path[3] === "teams" &&
+        path[4] &&
+        method === "PUT"
+      ) {
+        const gymId = id.parse(path[2]);
+        const difficulty = z.enum(["EASY", "MEDIUM", "HARD"]).parse(path[4].toUpperCase());
+        const input = z
+          .object({
+            slots: z
+              .array(
+                z.object({
+                  allocationId: id,
+                  moves: z.array(z.string().trim().min(1).max(60)).min(1).max(4).optional(),
+                  ability: z.string().trim().max(40).nullable().optional(),
+                }),
+              )
+              .max(3),
+            expectedVersion: z.number().int().min(0).optional(),
+          })
+          .parse(body);
+        const saved = await saveOfficialGymTeam(
+          user.id,
+          gymId,
+          difficulty,
+          input.slots,
+          input.expectedVersion,
+        );
+        sharedCache.invalidate("gyms:");
+        return json(saved);
+      }
+      if (path[1] === "sub-leaders") {
+        if (path[2] === "assign" && method === "POST") {
+          const input = z
+            .object({
+              userId: id,
+              gymId: id,
+              reason: z.string().trim().max(300).optional(),
+            })
+            .parse(body);
+          return json(
+            await assignSubLeaderEligibility(user.id, input.userId, input.gymId, input.reason),
+          );
+        }
+        if (path[2] === "activate" && method === "POST") {
+          const input = z
+            .object({
+              userId: id,
+              gymId: id,
+              position: z.union([z.literal(1), z.literal(2)]),
+              reason: z.string().trim().max(300).optional(),
+            })
+            .parse(body);
+          const activated = await activateSubLeader(
+            user.id,
+            input.userId,
+            input.gymId,
+            input.position,
+            input.reason,
+          );
+          sharedCache.invalidate("gyms:");
+          return json(activated);
+        }
+        if (path[2] && path[3] === "end" && method === "POST") {
+          const assignmentId = id.parse(path[2]);
+          const reason =
+            typeof body?.reason === "string" && body.reason.trim()
+              ? body.reason.trim().slice(0, 300)
+              : "Admin ended substitution";
+          const ended = await endSubLeaderSubstitution(user.id, assignmentId, reason);
+          sharedCache.invalidate("gyms:");
+          return json(ended);
+        }
+        if (path[2] === "history" && method === "GET") {
+          return json(
+            await db.subLeaderAssignment.findMany({
+              include: {
+                user: { select: { id: true, name: true, email: true } },
+                gym: { select: { id: true, name: true, officialCode: true } },
+              },
+              orderBy: { createdAt: "desc" },
+              take: 100,
+            }),
+          );
+        }
+      }
+      if (path[1] === "team-rocket") {
+        if (path.length === 2 && method === "POST") {
+          const input = z
+            .object({
+              id: id.optional(),
+              name: z.string().trim().min(2).max(60),
+              description: z.string().trim().max(300).default("Team Rocket Encounter"),
+              reward: z.number().int().min(0).max(1000).default(75),
+              available: z.boolean().default(false),
+            })
+            .parse(body);
+          const saved = await transaction(async (tx) => {
+            const g = input.id
+              ? await tx.gym.update({
+                  where: { id: input.id, category: "TEAM_ROCKET", deletedAt: null },
+                  data: {
+                    name: input.name,
+                    description: input.description,
+                    reward: input.reward,
+                    available: input.available,
+                  },
+                })
+              : await tx.gym.create({
+                  data: {
+                    category: "TEAM_ROCKET",
+                    name: input.name,
+                    type: "Team Rocket",
+                    description: input.description,
+                    badgeName: "Team Rocket Victory",
+                    reward: input.reward,
+                    available: input.available,
+                    roster: [],
+                    team: [],
+                  },
+                });
+            await tx.audit.create({
+              data: {
+                actorId: user.id,
+                action: input.id ? "team_rocket.updated" : "team_rocket.created",
+                targetId: g.id,
+                reason: g.name,
+              },
+            });
+            return g;
+          });
+          sharedCache.invalidate("gyms:");
+          return json(saved);
+        }
+        if (path[2] && path[3] === "members" && method === "POST") {
+          const gymId = id.parse(path[2]);
+          const input = z
+            .object({
+              userId: id,
+              active: z.boolean().default(true),
+            })
+            .parse(body);
+          const res = await assignTeamRocketMember(user.id, gymId, input.userId, input.active);
+          sharedCache.invalidate("gyms:");
+          return json(res);
+        }
+      }
       if (route === "admin/gym-readiness" && method === "GET") {
-        return json(await getGymReadinessOverview());
+        return json(await getOfficialEventReadiness());
       }
       if (route === "admin/metrics" && method === "GET") {
         const payload = await sharedCache.getOrLoad("admin:metrics", 3000, async () => {
@@ -1498,7 +2097,7 @@ async function handle(req: NextRequest) {
         const data = z
           .object({
             id,
-            role: z.enum(["TRAINER", "GYM_LEADER", "ADMIN"]),
+            role: z.enum(["TRAINER", "GYM_LEADER", "SUB_LEADER", "TEAM_ROCKET_MEMBER", "ADMIN"]),
             disabled: z.boolean(),
           })
           .parse(body);
@@ -1511,11 +2110,23 @@ async function handle(req: NextRequest) {
           if (data.role !== "GYM_LEADER" || data.disabled) {
             await tx.gym.updateMany({
               where: { leaderId: data.id },
-              data: { available: false, leaderId: null },
+              data: { leader1Available: false, leaderId: null },
             });
             await tx.gym.updateMany({
               where: { coLeaderId: data.id },
-              data: { coLeaderId: null },
+              data: { leader2Available: false, coLeaderId: null },
+            });
+          }
+          if (data.role !== "SUB_LEADER" || data.disabled) {
+            await tx.subLeaderAssignment.updateMany({
+              where: { userId: data.id, status: { in: ["ELIGIBLE", "PENDING", "ACTIVE"] } },
+              data: { status: "ENDED", endedAt: new Date() },
+            });
+          }
+          if (data.role !== "TEAM_ROCKET_MEMBER" || data.disabled) {
+            await tx.teamRocketMembership.updateMany({
+              where: { userId: data.id, active: true },
+              data: { active: false },
             });
           }
           return tx.user.update({
@@ -1525,6 +2136,7 @@ async function handle(req: NextRequest) {
           });
         });
         invalidateUserCache(updatedUser.googleSub);
+        sharedCache.invalidate("gyms:");
         return json({
           id: updatedUser.id,
           role: updatedUser.role,

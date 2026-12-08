@@ -15,6 +15,7 @@ import {
   validatePokemonMoveset,
   validateTeamWithRules,
 } from "./movesets";
+import { promotePendingSubstitutionIfReady } from "./official-gyms";
 
 export function gymBattlesOpen(event: { phase: string; paused: boolean }) {
   return !event.paused && (event.phase === "HUNTING" || event.phase === "BATTLING");
@@ -493,12 +494,12 @@ export async function claim(userId: string, token: string) {
 }
 
 export async function finishBattle(battleId: string, winnerId: string | null) {
-  return transaction(async (tx) => {
+  const outcome = await transaction(async (tx) => {
     const battle = await tx.battle.findUniqueOrThrow({
       where: { id: battleId },
       include: { gym: true },
     });
-    if (battle.status !== "ACTIVE") return;
+    if (battle.status !== "ACTIVE") return null;
     ensure(
       winnerId === null ||
         [battle.trainerId, battle.leaderId].includes(winnerId),
@@ -513,24 +514,50 @@ export async function finishBattle(battleId: string, winnerId: string | null) {
       data: { status: "FINISHED" },
     });
     if (winnerId === battle.trainerId) {
-      const prior = await tx.userBadge.findUnique({
-        where: { userId_gymId: { userId: winnerId, gymId: battle.gymId } },
-      });
-      if (!prior) {
-        await tx.userBadge.create({
-          data: { userId: winnerId, gymId: battle.gymId, battleId },
+      if (battle.gym.category === "TEAM_ROCKET") {
+        // Team Rocket victories award encounter points only — NEVER an official gym badge
+        const rocketSource = `rocket:${battleId}:${winnerId}`;
+        const priorPts = await tx.points.findUnique({ where: { source: rocketSource } });
+        if (!priorPts && battle.gym.reward > 0) {
+          await tx.points.create({
+            data: {
+              userId: winnerId,
+              source: rocketSource,
+              amount: battle.gym.reward,
+            },
+          });
+        }
+      } else {
+        const prior = await tx.userBadge.findUnique({
+          where: { userId_gymId: { userId: winnerId, gymId: battle.gymId } },
         });
-        await tx.points.create({
-          data: {
-            userId: winnerId,
-            source: `badge:${battle.gymId}:${winnerId}`,
-            amount: battle.gym.reward,
-          },
-        });
+        if (!prior) {
+          await tx.userBadge.create({
+            data: { userId: winnerId, gymId: battle.gymId, battleId },
+          });
+          await tx.points.create({
+            data: {
+              userId: winnerId,
+              source: `badge:${battle.gymId}:${winnerId}`,
+              amount: battle.gym.reward,
+            },
+          });
+        }
       }
     }
-    log("battle.finished", { battleId, winnerId });
+    log("battle.finished", {
+      battleId,
+      winnerId,
+      category: battle.gym.category,
+      officialCode: battle.gym.officialCode,
+    });
+    return { gymId: battle.gymId, leaderPosition: battle.leaderPosition };
   });
+  if (outcome) {
+    await promotePendingSubstitutionIfReady(outcome.gymId, outcome.leaderPosition).catch(
+      () => {},
+    );
+  }
 }
 
 export { Teams, Dex };

@@ -25,6 +25,7 @@ import { Scanner } from "./scanner";
 import { BattleArena } from "./battle-arena";
 import { Admin } from "./admin";
 import { LeaderDashboard } from "./leader-dashboard";
+import { OfficialBadgeCase, OfficialBadgeIcon, type OfficialBadgeItem } from "./official-badge";
 import {
   MovesetEditor,
   type EventRulesSummary,
@@ -79,8 +80,11 @@ type Profile = {
   points: number;
   badges: {
     id: string;
-    gym: { name: string; badgeName: string; type: string };
+    gym: { name: string; badgeName: string; type: string; category?: string; officialCode?: string | null };
   }[];
+  officialBadgeCount?: number;
+  officialBadgesTotal?: number;
+  officialBadgeCatalog?: OfficialBadgeItem[];
 };
 type Pool = { species: Species; rarity: string };
 type Team = {
@@ -91,11 +95,17 @@ type Team = {
 };
 type Gym = {
   id: string;
+  category?: "OFFICIAL_GYM" | "TEAM_ROCKET" | "LEGACY";
+  officialCode?: string | null;
   name: string;
   type: string;
   description: string;
   available: boolean;
   badgeName: string;
+  badgeMeta?: OfficialBadgeItem | null;
+  openSlots?: number;
+  totalSlots?: number;
+  availabilityLabel?: string;
   reward: number;
 };
 const typeColor: Record<string, string> = {
@@ -273,10 +283,14 @@ export function HuntApp() {
             <Swords size={19} />
             Battle history
           </Link>
-          {profile?.user.role === "GYM_LEADER" && (
+          {["GYM_LEADER", "SUB_LEADER", "TEAM_ROCKET_MEMBER"].includes(profile?.user.role || "") && (
             <Link href="/leader">
               <Shield size={19} />
-              Gym Leader
+              {profile?.user.role === "SUB_LEADER"
+                ? "Sub Leader Desk"
+                : profile?.user.role === "TEAM_ROCKET_MEMBER"
+                  ? "Team Rocket Desk"
+                  : "Gym Leader"}
             </Link>
           )}
           {profile?.user.role === "ADMIN" && (
@@ -333,8 +347,14 @@ export function HuntApp() {
                 <Link href="/leaderboard">Leaderboard</Link>
                 <Link href="/badges">Badges</Link>
                 <Link href="/history">Battle history</Link>
-                {profile?.user.role === "GYM_LEADER" && (
-                  <Link href="/leader">Gym Leader</Link>
+                {["GYM_LEADER", "SUB_LEADER", "TEAM_ROCKET_MEMBER"].includes(profile?.user.role || "") && (
+                  <Link href="/leader">
+                    {profile?.user.role === "SUB_LEADER"
+                      ? "Sub Leader"
+                      : profile?.user.role === "TEAM_ROCKET_MEMBER"
+                        ? "Team Rocket"
+                        : "Gym Leader"}
+                  </Link>
                 )}
                 {profile?.user.role === "ADMIN" && (
                   <Link href="/admin">Event control</Link>
@@ -423,10 +443,10 @@ export function HuntApp() {
               <p role="alert">Administrator access required.</p>
             )
           ) : path === "/leader" ? (
-            ["ADMIN", "GYM_LEADER"].includes(profile?.user.role || "") ? (
+            ["ADMIN", "GYM_LEADER", "SUB_LEADER", "TEAM_ROCKET_MEMBER"].includes(profile?.user.role || "") ? (
               <LeaderDashboard />
             ) : (
-              <p role="alert">Gym Leader access required.</p>
+              <p role="alert">Representative access required.</p>
             )
           ) : path.startsWith("/battle/") ? (
             <BattleArena id={path.split("/")[2]} />
@@ -1302,48 +1322,109 @@ function Gyms() {
     }, 5000);
     return () => clearInterval(t);
   }, []);
+  const officialGyms = gyms.filter((g) => g.category === "OFFICIAL_GYM");
+  const rocketEncounters = gyms.filter((g) => g.category === "TEAM_ROCKET");
+  const legacyGyms = gyms.filter(
+    (g) => g.category !== "OFFICIAL_GYM" && g.category !== "TEAM_ROCKET",
+  );
+
+  const renderCard = (g: Gym, isRocket = false) => (
+    <section
+      className="panel gym-card"
+      key={g.id}
+      style={{
+        borderColor: isRocket
+          ? "#e11d48"
+          : g.badgeMeta?.color || undefined,
+      }}
+    >
+      <span className="pill">
+        {g.availabilityLabel || (g.available ? "Available" : "Offline")} ·{" "}
+        {isRocket ? "Team Rocket" : g.type}
+      </span>
+      {g.badgeMeta ? (
+        <OfficialBadgeIcon
+          code={g.officialCode}
+          color={g.badgeMeta.color}
+          secondaryColor={g.badgeMeta.secondaryColor}
+          icon={g.badgeMeta.icon}
+          earned={true}
+          size={48}
+        />
+      ) : (
+        <Shield size={48} />
+      )}
+      <h2>{g.name}</h2>
+      <p>{g.description}</p>
+      <strong>
+        {isRocket
+          ? `Team Rocket Encounter · ${g.reward} pts (No Official Badge)`
+          : `${g.badgeName} · ${g.reward} points`}
+      </strong>
+      <label>
+        {isRocket ? "Team Rocket code" : "Gym representative’s code"}
+        <input
+          inputMode="numeric"
+          maxLength={6}
+          value={codes[g.id] || ""}
+          onChange={(e) =>
+            setCodes({
+              ...codes,
+              [g.id]: e.target.value.replace(/[^0-9]/g, ""),
+            })
+          }
+        />
+      </label>
+      <button
+        disabled={!g.available || codes[g.id]?.length !== 6}
+        onClick={async () => {
+          try {
+            await api(`gyms/${g.id}/challenge`, "POST", { code: codes[g.id] });
+            setMessage(
+              isRocket
+                ? "Team Rocket challenge queued. Await acceptance."
+                : "Challenge queued. A gym representative will accept it here.",
+            );
+            await load();
+          } catch (e) {
+            setMessage((e as Error).message);
+          }
+        }}
+      >
+        {isRocket ? "Challenge Team Rocket" : "Challenge gym"}{" "}
+        <Swords size={16} />
+      </button>
+    </section>
+  );
+
   return (
     <>
       <Heading
         eyebrow="A CHALLENGE AWAITS"
-        title="Make your mark."
-        text="Build an active team, challenge a Gym Leader, and earn your badge in a live battle."
+        title="Official Gyms & Encounters."
+        text="Defeat all eight official gyms to earn their permanent badges, or take on Team Rocket encounters for bonus points."
       />
       <p role="status">{message}</p>
+
+      <h2>Official Gyms (8 Permanent Badges)</h2>
       <div className="journey-grid">
-        {gyms.map((g) => (
-          <section className="panel gym-card" key={g.id}>
-            <span className="pill">
-              {g.available ? "Available" : "Offline"} · {g.type}
-            </span>
-            <Shield size={48} />
-            <h2>{g.name}</h2>
-            <p>{g.description}</p>
-            <strong>
-              {g.badgeName} · {g.reward} points
-            </strong>
-            <label>Gym leader’s code
-              <input inputMode="numeric" maxLength={6} value={codes[g.id] || ""} onChange={e=>setCodes({...codes,[g.id]:e.target.value.replace(/[^0-9]/g,"")})} />
-            </label>
-            <button
-              disabled={!g.available || codes[g.id]?.length !== 6}
-              onClick={async () => {
-                try {
-                  await api(`gyms/${g.id}/challenge`, "POST", {code:codes[g.id]});
-                  setMessage(
-                    "Challenge queued. Your Gym Leader will accept it here.",
-                  );
-                  await load();
-                } catch (e) {
-                  setMessage((e as Error).message);
-                }
-              }}
-            >
-              Challenge gym <Swords size={16} />
-            </button>
-          </section>
-        ))}
+        {officialGyms.map((g) => renderCard(g, false))}
       </div>
+
+      {rocketEncounters.length > 0 && (
+        <>
+          <h2 style={{ marginTop: 24 }}>Team Rocket Encounters (Bonus Points · Non-Badge)</h2>
+          <div className="journey-grid">
+            {rocketEncounters.map((g) => renderCard(g, true))}
+          </div>
+        </>
+      )}
+
+      {legacyGyms.length > 0 && (
+        <div className="journey-grid" style={{ marginTop: 16 }}>
+          {legacyGyms.map((g) => renderCard(g, false))}
+        </div>
+      )}
       {!gyms.length && (
         <Empty
           title="The gyms are getting ready."
@@ -1402,31 +1483,35 @@ function Leaderboard() {
   );
 }
 function Badges({ profile }: { profile: Profile }) {
+  const earnedCount = profile.officialBadgeCount ?? profile.badges.length;
+  const totalCount = profile.officialBadgesTotal ?? 8;
   return (
     <>
       <Heading
         eyebrow="PROOF OF YOUR ADVENTURE"
         title="Every badge tells a story."
-        text={`${profile.badges.length} gyms conquered · ${profile.captureCount} encounters caught`}
+        text={`${earnedCount}/${totalCount} Official Gym Badges · ${profile.captureCount} encounters caught`}
       />
-      <div className="journey-grid">
-        {profile.badges.map((b) => (
-          <section className="panel" key={b.id}>
-            <Shield size={50} />
-            <h2>{b.gym.badgeName}</h2>
-            <p>
-              {b.gym.name} · {b.gym.type}
-            </p>
-          </section>
-        ))}
-      </div>
-      {!profile.badges.length && (
-        <Empty
-          title="Your badge case is ready."
-          text="Defeat a Gym Leader to earn your first badge."
+      {profile.officialBadgeCatalog && profile.officialBadgeCatalog.length > 0 ? (
+        <OfficialBadgeCase
+          badges={profile.officialBadgeCatalog}
+          earnedCount={earnedCount}
+          total={totalCount}
         />
+      ) : (
+        <div className="journey-grid">
+          {profile.badges.map((b) => (
+            <section className="panel" key={b.id}>
+              <Shield size={50} />
+              <h2>{b.gym.badgeName}</h2>
+              <p>
+                {b.gym.name} · {b.gym.type}
+              </p>
+            </section>
+          ))}
+        </div>
       )}
-      <section className="panel">
+      <section className="panel" style={{ marginTop: 16 }}>
         <h2>Field milestones</h2>
         {[
           [1, "First discovery"],

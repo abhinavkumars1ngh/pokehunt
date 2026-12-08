@@ -8,7 +8,24 @@ datasource db {
 enum Role {
   TRAINER
   GYM_LEADER
+  SUB_LEADER
+  TEAM_ROCKET_MEMBER
   ADMIN
+}
+enum EstablishmentCategory {
+  OFFICIAL_GYM
+  TEAM_ROCKET
+  LEGACY
+}
+enum OfficialGymCode {
+  FIRE
+  WATER
+  GROUND
+  GRASS
+  PSYCHIC
+  DRAGON
+  DARK
+  NORMAL
 }
 enum Phase {
   REGISTRATION
@@ -41,6 +58,8 @@ model User {
   teams Team[]
   points Points[]
   badges UserBadge[]
+  subLeaderAssignments SubLeaderAssignment[]
+  teamRocketMemberships TeamRocketMembership[]
 }
 model Event {
   id String @id @default("campus")
@@ -85,6 +104,7 @@ model Species {
   eventPool EventPokemon[]
   encounters Encounter[]
   captures Capture[]
+  gymAllocations GymPokemonAllocation[]
   @@index([num])
 }
 model EventPokemon {
@@ -179,6 +199,8 @@ model TeamMember {
 model Gym {
   deletedAt DateTime?
   id String @id @default(cuid())
+  category EstablishmentCategory @default(LEGACY)
+  officialCode OfficialGymCode? @unique
   name String
   type String
   description String
@@ -186,6 +208,8 @@ model Gym {
   leaderId String? @unique
   coLeaderId String? @unique
   available Boolean @default(false)
+  leader1Available Boolean @default(false)
+  leader2Available Boolean @default(false)
   roster String[]
   team Json
   customMovesets Json @default("{}")
@@ -197,6 +221,77 @@ model Gym {
   battles Battle[]
   badges UserBadge[]
   difficultyTeams GymTeam[]
+  allocations GymPokemonAllocation[]
+  officialTeams OfficialGymTeam[]
+  subLeaderAssignments SubLeaderAssignment[]
+  teamRocketMembers TeamRocketMembership[]
+  @@index([category, deletedAt])
+}
+model GymPokemonAllocation {
+  id String @id @default(cuid())
+  gymId String
+  speciesId String
+  allocatedBy String
+  reason String @default("")
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  gym Gym @relation(fields:[gymId], references:[id], onDelete:Cascade)
+  species Species @relation(fields:[speciesId], references:[id])
+  officialSlots OfficialGymTeamSlot[]
+  @@unique([gymId,speciesId])
+  @@index([gymId,revokedAt])
+}
+model OfficialGymTeam {
+  id String @id @default(cuid())
+  gymId String
+  difficulty GymDifficulty
+  version Int @default(0)
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+  gym Gym @relation(fields:[gymId], references:[id], onDelete:Cascade)
+  slots OfficialGymTeamSlot[]
+  @@unique([gymId,difficulty])
+}
+model OfficialGymTeamSlot {
+  id String @id @default(cuid())
+  gymTeamId String
+  allocationId String
+  position Int
+  moves String[] @default([])
+  ability String?
+  set Json
+  gymTeam OfficialGymTeam @relation(fields:[gymTeamId], references:[id], onDelete:Cascade)
+  allocation GymPokemonAllocation @relation(fields:[allocationId], references:[id])
+  @@unique([gymTeamId,position])
+  @@unique([gymTeamId,allocationId])
+}
+model SubLeaderAssignment {
+  id String @id @default(cuid())
+  userId String
+  gymId String
+  position Int?
+  status String @default("ELIGIBLE")
+  activatedBy String?
+  activatedAt DateTime?
+  endedAt DateTime?
+  reason String @default("")
+  createdAt DateTime @default(now())
+  user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+  gym Gym @relation(fields:[gymId], references:[id], onDelete:Cascade)
+  @@index([userId,status])
+  @@index([gymId,status,position])
+}
+model TeamRocketMembership {
+  id String @id @default(cuid())
+  gymId String
+  userId String
+  assignedBy String
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
+  gym Gym @relation(fields:[gymId], references:[id], onDelete:Cascade)
+  user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+  @@unique([gymId,userId])
+  @@index([userId,active])
 }
 model GymTeam {
   id String @id @default(cuid())
@@ -244,6 +339,11 @@ model Battle {
   trainerTeam Json
   leaderTeam Json
   difficulty GymDifficulty?
+  establishmentCategory EstablishmentCategory?
+  officialGymCode OfficialGymCode?
+  representativeRole Role?
+  leaderPosition Int?
+  teamVersion Int?
   battleFormat String @default("gen9ou")
   rulesSnapshot Json?
   simulatorVersion String @default("pokemon-showdown@0.11.11")

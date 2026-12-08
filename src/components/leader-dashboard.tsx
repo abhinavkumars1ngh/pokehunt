@@ -8,6 +8,7 @@ import {
   type EventRulesSummary,
   type MatchupSummary,
 } from "./moveset-editor";
+import { OfficialBadgeIcon, type OfficialBadgeItem } from "./official-badge";
 
 type Difficulty = "EASY" | "MEDIUM" | "HARD";
 const DIFFICULTIES: Difficulty[] = ["EASY", "MEDIUM", "HARD"];
@@ -71,9 +72,25 @@ type DifficultyTeamSummary = {
 };
 
 type DashboardData = {
+  auth?: {
+    authorized: boolean;
+    reason?: string;
+    userRole: string;
+    establishmentId: string | null;
+    establishmentName: string | null;
+    category: "OFFICIAL_GYM" | "TEAM_ROCKET" | "LEGACY" | null;
+    officialCode: string | null;
+    leaderPosition: 1 | 2 | null;
+    isSubstitute: boolean;
+    substitutionStatus: string;
+  };
   entryCode: string;
   gym: {
     id: string;
+    category?: "OFFICIAL_GYM" | "TEAM_ROCKET" | "LEGACY";
+    officialCode?: string | null;
+    badgeMeta?: OfficialBadgeItem | null;
+    positionAvailable?: boolean;
     name: string;
     type: string;
     description: string;
@@ -82,10 +99,40 @@ type DashboardData = {
     reward: number;
     defaultDifficulty: Difficulty;
     roster: string[];
-  };
-  rules: EventRulesSummary;
+  } | null;
+  rules?: EventRulesSummary;
+  gymAllocations?: {
+    id: string;
+    speciesId: string;
+    gymCategory: string;
+    species: { id: string; num: number; name: string; types: string[] };
+  }[];
+  officialTeams?: Record<
+    Difficulty,
+    {
+      id: string;
+      difficulty: Difficulty;
+      label: string;
+      version: number;
+      count: number;
+      requiredCount: number;
+      status: string;
+      statusLabel: string;
+      ready: boolean;
+      validationError: string | null;
+      slots: {
+        allocationId: string;
+        position: number;
+        speciesId: string;
+        speciesName: string;
+        types: string[];
+        moves: string[];
+        ability: string | null;
+      }[];
+    }
+  > | null;
   collection: OwnedCapture[];
-  difficultyTeams: Record<Difficulty, DifficultyTeamSummary>;
+  difficultyTeams: Record<Difficulty, DifficultyTeamSummary> | null;
   challenges: {
     id: string;
     trainerId: string;
@@ -154,13 +201,13 @@ export function LeaderDashboard() {
     setDrafts((prev) => ({
       EASY: dirtyTabs.EASY
         ? prev.EASY
-        : d.difficultyTeams.EASY.members.map((m) => m.captureId),
+        : (d.difficultyTeams?.EASY?.members ?? []).map((m) => m.captureId),
       MEDIUM: dirtyTabs.MEDIUM
         ? prev.MEDIUM
-        : d.difficultyTeams.MEDIUM.members.map((m) => m.captureId),
+        : (d.difficultyTeams?.MEDIUM?.members ?? []).map((m) => m.captureId),
       HARD: dirtyTabs.HARD
         ? prev.HARD
-        : d.difficultyTeams.HARD.members.map((m) => m.captureId),
+        : (d.difficultyTeams?.HARD?.members ?? []).map((m) => m.captureId),
     }));
   };
 
@@ -214,7 +261,7 @@ export function LeaderDashboard() {
   }
 
   async function saveDifficultyTeam(diff: Difficulty) {
-    if (!data) return;
+    if (!data || !data.difficultyTeams) return;
     const savedTeam = data.difficultyTeams[diff];
     const savedByCapture = new Map(
       savedTeam.members.map((m) => [m.captureId, m]),
@@ -247,15 +294,287 @@ export function LeaderDashboard() {
     }
   }
 
-  const maxTeam = data?.rules.maxTeam ?? 6;
-  const activeTeamSummary = data?.difficultyTeams[activeTab];
+  const maxTeam = data?.rules?.maxTeam ?? 6;
+  const activeTeamSummary = data?.difficultyTeams?.[activeTab];
   const activeDraft = drafts[activeTab];
+
+  // Official Gym, Sub Leader, or Team Rocket Scoped Representative Dashboard
+  if (
+    data &&
+    (data.gym?.category === "OFFICIAL_GYM" ||
+      data.gym?.category === "TEAM_ROCKET" ||
+      !data.gym ||
+      data.auth?.isSubstitute)
+  ) {
+    const auth = data.auth;
+    const isOfficial = data.gym?.category === "OFFICIAL_GYM";
+    const isRocket = data.gym?.category === "TEAM_ROCKET";
+    const repRoleLabel =
+      auth?.userRole === "SUB_LEADER"
+        ? "Sub Leader"
+        : auth?.userRole === "TEAM_ROCKET_MEMBER"
+          ? "Team Rocket Member"
+          : "Gym Leader";
+    const posLabel = auth?.leaderPosition ? `Leader ${auth.leaderPosition}` : null;
+    const pendingChallenges = (data.challenges || []).filter((c) => c.status === "PENDING");
+    const activeChallenge = (data.challenges || []).find(
+      (c) => c.battle && ["QUEUED", "ACTIVE"].includes(c.battle.status),
+    );
+    const selectedOfficialTeam = data.officialTeams?.[activeTab];
+    const canAcceptOfficial = Boolean(
+      auth?.authorized && data.gym?.available && selectedOfficialTeam?.ready,
+    );
+
+    return (
+      <>
+        <div className="page-heading">
+          <div className="row" style={{ alignItems: "center", gap: 12 }}>
+            {data.gym?.badgeMeta && (
+              <OfficialBadgeIcon
+                code={data.gym.officialCode}
+                color={data.gym.badgeMeta.color}
+                secondaryColor={data.gym.badgeMeta.secondaryColor}
+                icon={data.gym.badgeMeta.icon}
+                earned={true}
+                size={48}
+              />
+            )}
+            <div>
+              <span className="eyebrow">
+                {repRoleLabel.toUpperCase()} {posLabel ? `· ${posLabel.toUpperCase()}` : ""}
+              </span>
+              <h1 style={{ margin: "2px 0" }}>
+                {data.gym?.name || "Representative Field Desk"}
+              </h1>
+            </div>
+          </div>
+        </div>
+
+        {auth?.isSubstitute && (
+          <div
+            className="panel"
+            role="status"
+            style={{
+              marginBottom: 14,
+              borderColor: auth.authorized ? "#22c55e" : "#f59e0b",
+              background: auth.authorized
+                ? "rgba(34, 197, 94, 0.1)"
+                : "rgba(245, 158, 11, 0.1)",
+            }}
+          >
+            <strong>
+              {auth.authorized
+                ? `You are currently covering ${auth.establishmentName} — Leader ${auth.leaderPosition}`
+                : auth.reason ||
+                  `You are assigned to ${auth.establishmentName || "an official gym"} but are not currently activated as a substitute.`}
+            </strong>
+          </div>
+        )}
+
+        {!auth?.isSubstitute && auth && !auth.authorized && (
+          <div className="panel" role="alert" style={{ marginBottom: 14, borderColor: "#f59e0b" }}>
+            <strong>{auth.reason || "Your representative position is currently inactive."}</strong>
+          </div>
+        )}
+
+        {message && <p role="status">{message}</p>}
+
+        {data.gym && auth?.authorized && (
+          <section className="panel" style={{ marginBottom: 16 }}>
+            <div className="row" style={{ justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+              <div>
+                <span className="eyebrow">CHALLENGE ENTRY CODE</span>
+                <h2 style={{ margin: "2px 0", letterSpacing: 4 }}>{data.entryCode}</h2>
+                <span className="fine">
+                  Gym status: {data.gym.available ? "Open" : "Closed by Admin"} · Your availability:{" "}
+                  {data.gym.positionAvailable ? "Available" : "Away"}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="secondary"
+                disabled={busy}
+                onClick={() =>
+                  runAction(
+                    "gym-leader/availability",
+                    { available: !data.gym?.positionAvailable },
+                    "PATCH",
+                    `Availability set to ${!data.gym?.positionAvailable ? "Available" : "Away"}.`,
+                  )
+                }
+              >
+                {data.gym.positionAvailable ? "Set Myself Away" : "Set Myself Available"}
+              </button>
+            </div>
+          </section>
+        )}
+
+        {activeChallenge?.battle && (
+          <section className="panel" style={{ marginBottom: 16, borderColor: "#6366f1" }}>
+            <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+              <div>
+                <span className="eyebrow">ACTIVE BATTLE</span>
+                <h3 style={{ margin: "2px 0" }}>
+                  Battle in progress ({activeChallenge.battle.difficulty || "Standard"})
+                </h3>
+              </div>
+              <Link className="button" href={`/battle/${activeChallenge.battle.id}`}>
+                Enter Battle <Swords size={16} />
+              </Link>
+            </div>
+          </section>
+        )}
+
+        {isOfficial && data.officialTeams && (
+          <section className="panel" style={{ marginBottom: 16 }}>
+            <span className="eyebrow">SHARED OFFICIAL DIFFICULTY TEAMS (ADMIN-CONTROLLED)</span>
+            <p className="fine">
+              All authorized representatives of {data.gym?.name} share these three predefined 3-Pokémon teams. Select a Ready difficulty when accepting a challenge.
+            </p>
+            <div className="capture-grid">
+              {DIFFICULTIES.map((d) => {
+                const t = data.officialTeams![d];
+                return (
+                  <div
+                    key={d}
+                    className="panel capture-card"
+                    style={{
+                      borderColor: activeTab === d ? "#6366f1" : undefined,
+                      opacity: t.ready ? 1 : 0.72,
+                    }}
+                  >
+                    <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
+                      <strong>{t.label}</strong>
+                      <span className="pill">{t.statusLabel}</span>
+                    </div>
+                    {t.slots.map((s) => (
+                      <div key={s.allocationId} className="row" style={{ alignItems: "center", gap: 8, marginTop: 6 }}>
+                        <img src={`/sprites/${s.speciesId}.png`} alt={s.speciesName} width={36} height={36} />
+                        <div>
+                          <strong>{s.speciesName}</strong>
+                          <div className="fine">{s.moves.join(" · ")}</div>
+                        </div>
+                      </div>
+                    ))}
+                    {t.ready && (
+                      <button
+                        type="button"
+                        className={activeTab === d ? "" : "secondary"}
+                        style={{ marginTop: 8 }}
+                        onClick={() => setActiveTab(d)}
+                      >
+                        {activeTab === d ? "Selected for Next Battle" : `Select ${t.label}`}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {data.gym && (
+          <section className="panel" style={{ marginBottom: 16 }}>
+            <span className="eyebrow">
+              {isRocket ? "TEAM ROCKET ALLOTTED POKÉMON" : `${data.gym.name.toUpperCase()} ALLOTTED POKÉMON`} ({data.gymAllocations?.length ?? 0})
+            </span>
+            <div className="row" style={{ flexWrap: "wrap", gap: 8, marginTop: 8 }}>
+              {(data.gymAllocations || []).map((a) => (
+                <span key={a.id} className="pill">
+                  <img
+                    src={`/sprites/${a.speciesId}.png`}
+                    alt={a.species.name}
+                    width={22}
+                    height={22}
+                    style={{ verticalAlign: "middle", marginRight: 6 }}
+                  />
+                  {a.species.name} ({a.species.types.join("/")})
+                </span>
+              ))}
+              {(!data.gymAllocations || data.gymAllocations.length === 0) && (
+                <span className="fine">No Pokémon allotted to this establishment yet.</span>
+              )}
+            </div>
+          </section>
+        )}
+
+        <section className="panel" style={{ marginBottom: 16 }}>
+          <span className="eyebrow">INCOMING CHALLENGES ({pendingChallenges.length})</span>
+          {pendingChallenges.length === 0 && <p className="fine">No pending challenges right now.</p>}
+          {pendingChallenges.map((c) => (
+            <div key={c.id} className="list-row">
+              <strong>Challenger {c.trainerId.slice(-6)}</strong>
+              <div className="row" style={{ gap: 8 }}>
+                <button
+                  type="button"
+                  disabled={busy || (isOfficial ? !canAcceptOfficial : !auth?.authorized)}
+                  onClick={() =>
+                    runAction(
+                      `gym-leader/challenges/${c.id}/accept`,
+                      isOfficial ? { difficulty: activeTab } : {},
+                      "POST",
+                      "Challenge accepted! Battle ready.",
+                    )
+                  }
+                >
+                  {isOfficial
+                    ? `Accept (${DIFFICULTY_META[activeTab].label})`
+                    : "Accept Team Rocket Battle"}
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    runAction(
+                      `gym-leader/challenges/${c.id}/decline`,
+                      {},
+                      "POST",
+                      "Challenge declined.",
+                    )
+                  }
+                >
+                  Decline
+                </button>
+              </div>
+            </div>
+          ))}
+        </section>
+
+        <section className="panel">
+          <span className="eyebrow">RECENT BATTLE HISTORY ({data.battleHistory.length})</span>
+          {data.battleHistory.slice(0, 10).map((b) => (
+            <div key={b.id} className="list-row">
+              <span>
+                {b.difficulty || "Standard"} · {b.status}
+              </span>
+              <Link className="button secondary" href={`/battle/${b.id}`}>
+                View
+              </Link>
+            </div>
+          ))}
+        </section>
+      </>
+    );
+  }
+
+  if (!data || !data.gym || !data.difficultyTeams) {
+    return (
+      <div className="page-heading">
+        <span className="eyebrow">REPRESENTATIVE FIELD DESK</span>
+        <h1>Loading your dashboard…</h1>
+        {message && <p role="status">{message}</p>}
+      </div>
+    );
+  }
+  const legacyGym = data.gym;
+  const legacyTeams = data.difficultyTeams;
 
   return (
     <>
       <div className="page-heading">
         <span className="eyebrow">GYM LEADER FIELD DESK</span>
-        <h1>{data?.gym.name || "Your gym dashboard"}</h1>
+        <h1>{legacyGym.name || "Your gym dashboard"}</h1>
         <p>
           Manage your owned Pokémon collection, configure Easy / Medium / Hard
           battle teams independently, and select a difficulty for every
@@ -290,15 +609,15 @@ export function LeaderDashboard() {
                 onClick={() =>
                   void runAction(
                     "gym-leader/availability",
-                    { available: !data.gym.available },
+                    { available: !legacyGym.available },
                     "PATCH",
-                    data.gym.available
+                    legacyGym.available
                       ? "Gym is now offline."
                       : "Gym is now open for challenges.",
                   )
                 }
               >
-                {data.gym.available ? "Go offline" : "Open for challenges"}
+                {legacyGym.available ? "Go offline" : "Open for challenges"}
               </button>
               <label className="inline">
                 Default battle difficulty:
@@ -340,8 +659,8 @@ export function LeaderDashboard() {
             ) : (
               data.challenges.map((c) => {
                 const selectedDiff =
-                  challengeDifficulty[c.id] || data.gym.defaultDifficulty;
-                const chosenTeam = data.difficultyTeams[selectedDiff];
+                  challengeDifficulty[c.id] || legacyGym.defaultDifficulty;
+                const chosenTeam = legacyTeams[selectedDiff];
                 return (
                   <div className="list-row" key={c.id}>
                     <div>
@@ -356,7 +675,7 @@ export function LeaderDashboard() {
                     {c.status === "PENDING" && (
                       <div className="actions">
                         {DIFFICULTIES.map((d) => {
-                          const t = data.difficultyTeams[d];
+                          const t = legacyTeams[d];
                           return (
                             <button
                               key={d}
@@ -426,7 +745,7 @@ export function LeaderDashboard() {
               </div>
               <div className="actions">
                 {DIFFICULTIES.map((d) => {
-                  const summary = data.difficultyTeams[d];
+                  const summary = legacyTeams[d];
                   return (
                     <button
                       key={d}

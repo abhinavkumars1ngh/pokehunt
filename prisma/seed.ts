@@ -5,6 +5,7 @@ import { db } from "../src/lib/db";
 import pool from "../src/lib/event-species.json";
 import gymCategories from "../src/lib/gym-categories.json";
 import { casualSet } from "../src/lib/game";
+import { ensureOfficialGymsSeeded } from "../src/lib/official-gyms";
 
 const RARE_SPECIES = new Set([
   "dratini",
@@ -149,8 +150,9 @@ async function main() {
     }
   }
 
+  const officialGyms = await ensureOfficialGymsSeeded();
   process.stdout.write(
-    `Imported ${n} reference forms; ${pool.length} event species with exclusive gym categories. Migrated ${activeGyms.length} active gyms.\n`,
+    `Imported ${n} reference forms; ${pool.length} event species with exclusive gym categories. Migrated ${activeGyms.length} active gyms; ensured ${officialGyms.length} permanent official gyms.\n`,
   );
 }
 
