@@ -1,3 +1,4 @@
+import presetCatalog from "./official-presets.json";
 import {
   EstablishmentCategory,
   GymDifficulty,
@@ -160,6 +161,39 @@ export async function ensureOfficialGymsSeeded() {
     gyms.push(gym);
   }
   return gyms;
+}
+
+/** Fill pristine presets only. A versioned empty team is an intentional admin edit. */
+export async function seedCanonicalPresets() {
+  await ensureOfficialGymsSeeded();
+  const rules = extractEventRules(await db.event.findUniqueOrThrow({where:{id:"campus"}}));
+  for (const def of OFFICIAL_GYM_DEFINITIONS) {
+    const gym = await db.gym.findUniqueOrThrow({where:{officialCode:def.code}});
+    for (const difficulty of OFFICIAL_DIFFICULTIES) {
+      await db.$transaction(async tx => {
+        const team = await tx.officialGymTeam.findUniqueOrThrow({where:{gymId_difficulty:{gymId:gym.id,difficulty}}});
+        await tx.$queryRaw`SELECT id FROM "OfficialGymTeam" WHERE id=${team.id} FOR UPDATE`;
+        const existing = await tx.officialGymTeam.findUniqueOrThrow({where:{id:team.id},include:{slots:true}});
+        if (existing.version || existing.slots.length) return;
+        const sets: PokemonSet[] = [];
+        for (const [i,slot] of presetCatalog[def.code][difficulty].entries()) {
+          const speciesId = slot.species.toLowerCase().replace(/[^a-z0-9]/g,"");
+          const spec: {species:string;moves?:string[];ability?:string;nature?:string;evs?:Partial<PokemonSet["evs"]>} = slot;
+          const selected = spec.moves ? {moves:spec.moves,ability:spec.ability} : recommendMoveset(speciesId,difficulty==="HARD"?"mixed":"balanced",rules);
+          const {set} = validatePokemonMoveset(speciesId,selected.moves,rules,selected.ability);
+          if (spec.nature) {
+            Object.assign(set,{nature:spec.nature,evs:{hp:0,atk:0,def:0,spa:0,spd:0,spe:0,...spec.evs}});
+          }
+          sets.push(set);
+          const allocation = await tx.gymPokemonAllocation.upsert({where:{gymId_speciesId:{gymId:gym.id,speciesId}},create:{gymId:gym.id,speciesId,allocatedBy:"official-seed",reason:"Canonical preset"},update:{}});
+          ensure(!allocation.revokedAt,"Canonical allocation has been revoked: "+speciesId);
+          await tx.officialGymTeamSlot.create({data:{gymTeamId:team.id,allocationId:allocation.id,position:i+1,moves:set.moves,ability:set.ability,set:set as unknown as Prisma.InputJsonValue}});
+        }
+        validateTeamWithRules(sets,{...rules,minTeam:3,maxTeam:3});
+        await tx.officialGymTeam.update({where:{id:team.id},data:{version:{increment:1}}});
+      });
+    }
+  }
 }
 
 /**
@@ -383,17 +417,22 @@ export async function saveOfficialGymTeam(
     for (let i = 0; i < slots.length; i++) {
       const input = slots[i];
       const alloc = allocMap.get(input.allocationId)!;
+      const previous = await tx.officialGymTeamSlot.findFirst({where:{gymTeamId:locked.id,allocationId:alloc.id}});
       const playstyle = difficulty === "HARD" ? "mixed" : "balanced";
       const moves =
         input.moves && input.moves.length > 0
           ? input.moves
-          : recommendMoveset(alloc.speciesId, playstyle, rules).moves;
+          : previous?.moves ?? recommendMoveset(alloc.speciesId, playstyle, rules).moves;
       const { set } = validatePokemonMoveset(
         alloc.speciesId,
         moves,
         rules,
-        input.ability ?? undefined,
+        input.ability ?? previous?.ability ?? undefined,
       );
+      if (previous) {
+        const saved = previous.set as unknown as PokemonSet;
+        Object.assign(set,{evs:saved.evs,nature:saved.nature,item:saved.item});
+      }
       builtSlots.push({
         allocationId: alloc.id,
         position: i + 1,
@@ -606,7 +645,8 @@ export async function resolveRepresentativeAuthorization(
   }
 
   // 1. Check active Sub Leader substitution first (a SUB_LEADER is strictly scoped to their active substitution)
-  if (user.role === "SUB_LEADER") {
+  const permanentSub = user.role === "SUB_LEADER" && await tx.gym.findFirst({where:{coLeaderId:userId,deletedAt:null,category:"OFFICIAL_GYM"},select:{id:true}});
+  if (user.role === "SUB_LEADER" && !permanentSub) {
     const assignments = await tx.subLeaderAssignment.findMany({
       where: { userId, status: { in: ["ELIGIBLE", "PENDING", "ACTIVE"] } },
       include: {
@@ -697,7 +737,7 @@ export async function resolveRepresentativeAuthorization(
   }
 
   // 3. Permanent Gym Leader (or Admin assigned to a gym)
-  if (user.role === "GYM_LEADER" || user.role === "ADMIN") {
+  if (user.role === "GYM_LEADER" || user.role === "ADMIN" || permanentSub) {
     const gym = await tx.gym.findFirst({
       where: {
         deletedAt: null,
@@ -853,11 +893,12 @@ export async function activateSubLeader(
     ensure(subUser && !subUser.disabled && subUser.role === "SUB_LEADER", "Active Sub Leader user required.", 400);
     ensure(gym, "Official gym not found.", 404);
 
+    ensure(!await tx.gym.count({where:{deletedAt:null,coLeaderId:userId}}),"Release the permanent Sub-Leader assignment before activating a substitution.",409);
     // Sub Leader cannot already be actively covering another position or in an active battle
     const [subBusyBattle, existingSubActive, posOccupiedSub] = await Promise.all([
       tx.battle.findFirst({
         where: {
-          status: { in: ["QUEUED", "ACTIVE"] },
+          status: { in: ["PREPARING", "QUEUED", "ACTIVE"] },
           OR: [{ leaderId: userId }, { trainerId: userId }],
         },
       }),
@@ -878,7 +919,7 @@ export async function activateSubLeader(
       ? await tx.battle.findFirst({
           where: {
             gymId,
-            status: { in: ["QUEUED", "ACTIVE"] },
+            status: { in: ["PREPARING", "QUEUED", "ACTIVE"] },
             OR: [{ leaderId: permLeaderId }, { leaderPosition: position }],
           },
         })
@@ -1014,11 +1055,12 @@ export async function assignTeamRocketMember(
     ensure(gym, "Team Rocket encounter not found.", 404);
     ensure(member && !member.disabled, "User not found or disabled.", 404);
     ensure(
-      member.role === "TEAM_ROCKET_MEMBER" || member.role === "ADMIN",
+      !active || member.role === "TEAM_ROCKET_MEMBER",
       "User must have the Team Rocket Member role.",
       400,
     );
 
+    if(active)ensure(!await tx.teamRocketMembership.count({where:{userId,active:true,gymId:{not:gymId},gym:{deletedAt:null}}}),"Remove the member from their other encounter first.",409);
     const row = await tx.teamRocketMembership.upsert({
       where: { gymId_userId: { gymId, userId } },
       create: { gymId, userId, assignedBy: adminId, active },
@@ -1068,7 +1110,7 @@ export async function getOfficialEventReadiness() {
         orderBy: { name: "asc" },
       }),
       db.battle.findMany({
-        where: { status: { in: ["QUEUED", "ACTIVE"] } },
+        where: { status: { in: ["PREPARING", "QUEUED", "ACTIVE"] } },
         select: { id: true, gymId: true, leaderId: true, leaderPosition: true, status: true },
       }),
       db.challenge.groupBy({
@@ -1174,7 +1216,7 @@ export async function getOfficialEventReadiness() {
     })),
     members: rocketMembers
       .filter((m) => m.gymId === g.id)
-      .map((m) => ({ id: m.id, userId: m.userId, name: m.user.name, email: m.user.email })),
+      .map((m) => ({ id: m.id, userId: m.userId, name: m.user.name, email: m.user.email,availability:activeBattles.some(b=>b.leaderId===m.userId)?"Battling":m.available?"Available":"Away" })),
     activeBattles: activeBattles.filter((b) => b.gymId === g.id).length,
     pendingChallenges: challengeCountMap.get(g.id) ?? 0,
   }));

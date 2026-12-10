@@ -1039,7 +1039,8 @@ export function validateTeamWithRules(
     const errors = getValidator(rules.battleFormat).validateTeam(
       structuredClone(sets),
     );
-    ensure(!errors, errors?.join(" ") ?? "Invalid team.");
+    const legalityErrors = errors?.filter(e => !(rules.levelCap < 100 && e.includes("is level") && e.includes("(If this was intentional")));
+    ensure(!legalityErrors?.length, legalityErrors?.join(" ") ?? "Invalid team.");
   }
 }
 

@@ -439,10 +439,13 @@ async function bootRoom(
     attachStreamListeners(id, room);
 
     const simFormat = withExactHpMod(battleFormat);
+    const lockedOrder = battle.trainerReady && battle.leaderReady
+      ? [p1, p2].map((team, i) => "\n>p" + (i+1) + " team " + team.map((_, index) => index+1).join("")).join("")
+      : "";
     const initCmd =
       `>start ${JSON.stringify({ formatid: simFormat, seed })}\n` +
       `>player p1 ${JSON.stringify({ name: "Trainer", team: Teams.pack(p1) })}\n` +
-      `>player p2 ${JSON.stringify({ name: "Gym Leader", team: Teams.pack(p2) })}`;
+      `>player p2 ${JSON.stringify({ name: "Gym Leader", team: Teams.pack(p2) })}` + lockedOrder;
 
     if (isRecovery) {
       const replayLines = [initCmd, ...battle.inputLog].join("\n");

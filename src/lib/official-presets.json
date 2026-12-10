@@ -1,0 +1,399 @@
+{
+  "FIRE": {
+    "EASY": [
+      {
+        "species": "Charmander"
+      },
+      {
+        "species": "Cyndaquil"
+      },
+      {
+        "species": "Talonflame"
+      }
+    ],
+    "MEDIUM": [
+      {
+        "species": "Flareon"
+      },
+      {
+        "species": "Arcanine"
+      },
+      {
+        "species": "Charizard"
+      }
+    ],
+    "HARD": [
+      {
+        "species": "Ninetales"
+      },
+      {
+        "species": "Torkoal"
+      },
+      {
+        "species": "Blaziken"
+      }
+    ]
+  },
+  "WATER": {
+    "EASY": [
+      {
+        "species": "Vaporeon"
+      },
+      {
+        "species": "Pelipper"
+      },
+      {
+        "species": "Buizel"
+      }
+    ],
+    "MEDIUM": [
+      {
+        "species": "Milotic"
+      },
+      {
+        "species": "Cloyster"
+      },
+      {
+        "species": "Poliwrath"
+      }
+    ],
+    "HARD": [
+      {
+        "species": "Swampert"
+      },
+      {
+        "species": "Empoleon"
+      },
+      {
+        "species": "Tentacruel"
+      }
+    ]
+  },
+  "GROUND": {
+    "EASY": [
+      {
+        "species": "Donphan",
+        "ability": "Sturdy",
+        "nature": "Adamant",
+        "evs": {
+          "hp": 252,
+          "atk": 252,
+          "def": 4
+        },
+        "moves": [
+          "Earthquake",
+          "Ice Shard",
+          "Rapid Spin",
+          "Knock Off"
+        ]
+      },
+      {
+        "species": "Swampert",
+        "ability": "Torrent",
+        "nature": "Adamant",
+        "evs": {
+          "hp": 252,
+          "atk": 252,
+          "def": 4
+        },
+        "moves": [
+          "Earthquake",
+          "Liquidation",
+          "Ice Punch",
+          "Rock Slide"
+        ]
+      },
+      {
+        "species": "Mudsdale",
+        "ability": "Stamina",
+        "nature": "Adamant",
+        "evs": {
+          "hp": 252,
+          "atk": 252,
+          "spd": 4
+        },
+        "moves": [
+          "Earthquake",
+          "Heavy Slam",
+          "Rock Slide",
+          "Body Press"
+        ]
+      }
+    ],
+    "MEDIUM": [
+      {
+        "species": "Hippowdon",
+        "ability": "Sand Stream",
+        "nature": "Impish",
+        "evs": {
+          "hp": 252,
+          "def": 252,
+          "spd": 4
+        },
+        "moves": [
+          "Earthquake",
+          "Slack Off",
+          "Stealth Rock",
+          "Whirlwind"
+        ]
+      },
+      {
+        "species": "Garchomp",
+        "ability": "Rough Skin",
+        "nature": "Jolly",
+        "evs": {
+          "atk": 252,
+          "spe": 252,
+          "hp": 4
+        },
+        "moves": [
+          "Earthquake",
+          "Dragon Claw",
+          "Fire Fang",
+          "Swords Dance"
+        ]
+      },
+      {
+        "species": "Mamoswine",
+        "ability": "Thick Fat",
+        "nature": "Adamant",
+        "evs": {
+          "atk": 252,
+          "spe": 252,
+          "hp": 4
+        },
+        "moves": [
+          "Earthquake",
+          "Icicle Crash",
+          "Ice Shard",
+          "Knock Off"
+        ]
+      }
+    ],
+    "HARD": [
+      {
+        "species": "Swampert",
+        "ability": "Torrent",
+        "nature": "Relaxed",
+        "evs": {
+          "hp": 252,
+          "def": 252,
+          "spd": 4
+        },
+        "moves": [
+          "Earthquake",
+          "Liquidation",
+          "Ice Punch",
+          "Stealth Rock"
+        ]
+      },
+      {
+        "species": "Garchomp",
+        "ability": "Rough Skin",
+        "nature": "Jolly",
+        "evs": {
+          "atk": 252,
+          "spe": 252,
+          "hp": 4
+        },
+        "moves": [
+          "Earthquake",
+          "Dragon Claw",
+          "Fire Fang",
+          "Swords Dance"
+        ]
+      },
+      {
+        "species": "Ursaluna",
+        "ability": "Guts",
+        "nature": "Adamant",
+        "evs": {
+          "hp": 252,
+          "atk": 252,
+          "spd": 4
+        },
+        "moves": [
+          "Headlong Rush",
+          "Body Slam",
+          "Drain Punch",
+          "Swords Dance"
+        ]
+      }
+    ]
+  },
+  "GRASS": {
+    "EASY": [
+      {
+        "species": "Bulbasaur"
+      },
+      {
+        "species": "Chikorita"
+      },
+      {
+        "species": "Leafeon"
+      }
+    ],
+    "MEDIUM": [
+      {
+        "species": "Vileplume"
+      },
+      {
+        "species": "Torterra"
+      },
+      {
+        "species": "Sceptile"
+      }
+    ],
+    "HARD": [
+      {
+        "species": "Lilligant"
+      },
+      {
+        "species": "Breloom"
+      },
+      {
+        "species": "Venusaur"
+      }
+    ]
+  },
+  "PSYCHIC": {
+    "EASY": [
+      {
+        "species": "Ralts"
+      },
+      {
+        "species": "Spoink"
+      },
+      {
+        "species": "Grumpig"
+      }
+    ],
+    "MEDIUM": [
+      {
+        "species": "Farigiraf"
+      },
+      {
+        "species": "Hypno"
+      },
+      {
+        "species": "Espeon"
+      }
+    ],
+    "HARD": [
+      {
+        "species": "Gallade"
+      },
+      {
+        "species": "Metagross"
+      },
+      {
+        "species": "Reuniclus"
+      }
+    ]
+  },
+  "DRAGON": {
+    "EASY": [
+      {
+        "species": "Gabite"
+      },
+      {
+        "species": "Dragonair"
+      },
+      {
+        "species": "Altaria"
+      }
+    ],
+    "MEDIUM": [
+      {
+        "species": "Haxorus"
+      },
+      {
+        "species": "Dragonite"
+      },
+      {
+        "species": "Salamence"
+      }
+    ],
+    "HARD": [
+      {
+        "species": "Kingdra"
+      },
+      {
+        "species": "Garchomp"
+      },
+      {
+        "species": "Noivern"
+      }
+    ]
+  },
+  "DARK": {
+    "EASY": [
+      {
+        "species": "Zorua"
+      },
+      {
+        "species": "Umbreon"
+      },
+      {
+        "species": "Sableye"
+      }
+    ],
+    "MEDIUM": [
+      {
+        "species": "Zoroark"
+      },
+      {
+        "species": "Umbreon"
+      },
+      {
+        "species": "Tyranitar"
+      }
+    ],
+    "HARD": [
+      {
+        "species": "Kingambit"
+      },
+      {
+        "species": "Tyranitar"
+      },
+      {
+        "species": "Weavile"
+      }
+    ]
+  },
+  "NORMAL": {
+    "EASY": [
+      {
+        "species": "Blissey"
+      },
+      {
+        "species": "Munchlax"
+      },
+      {
+        "species": "Eevee"
+      }
+    ],
+    "MEDIUM": [
+      {
+        "species": "Wigglytuff"
+      },
+      {
+        "species": "Farigiraf"
+      },
+      {
+        "species": "Snorlax"
+      }
+    ],
+    "HARD": [
+      {
+        "species": "Porygon-Z"
+      },
+      {
+        "species": "Staraptor"
+      },
+      {
+        "species": "Ursaluna"
+      }
+    ]
+  }
+}

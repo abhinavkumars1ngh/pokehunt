@@ -5,7 +5,7 @@ import { db } from "../src/lib/db";
 import pool from "../src/lib/event-species.json";
 import gymCategories from "../src/lib/gym-categories.json";
 import { casualSet } from "../src/lib/game";
-import { ensureOfficialGymsSeeded } from "../src/lib/official-gyms";
+import { seedCanonicalPresets, ensureOfficialGymsSeeded } from "../src/lib/official-gyms";
 
 const RARE_SPECIES = new Set([
   "dratini",
@@ -77,7 +77,7 @@ async function main() {
   // Backward-compatible migration: ensure existing gym leaders have persistent Capture records
   // for their assigned roster and a MEDIUM GymTeam preserving their existing team.
   const activeGyms = await db.gym.findMany({
-    where: { deletedAt: null, leaderId: { not: null } },
+    where: { category:"LEGACY", deletedAt: null, leaderId: { not: null } },
   });
   for (const gym of activeGyms) {
     if (!gym.leaderId) continue;
@@ -151,6 +151,7 @@ async function main() {
   }
 
   const officialGyms = await ensureOfficialGymsSeeded();
+  await seedCanonicalPresets();
   process.stdout.write(
     `Imported ${n} reference forms; ${pool.length} event species with exclusive gym categories. Migrated ${activeGyms.length} active gyms; ensured ${officialGyms.length} permanent official gyms.\n`,
   );

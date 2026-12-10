@@ -1554,7 +1554,7 @@ function History() {
             })}{" "}
             IST · {r.status}
           </span>
-          {["QUEUED", "ACTIVE"].includes(r.status) && (
+          {["PREPARING", "QUEUED", "ACTIVE"].includes(r.status) && (
             <Link href={`/battle/${r.id}`}>Rejoin →</Link>
           )}
         </div>

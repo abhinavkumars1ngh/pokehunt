@@ -34,7 +34,7 @@ async function waitForHttp(url: string, timeoutMs = 20000) {
 }
 
 function spawnWorker() {
-  return spawn("npx", ["tsx", "services/battle.ts"], {
+  return spawn(process.execPath, ["--import", "tsx", "services/battle.ts"], {
     env: {
       ...process.env,
       APP_URL,
@@ -258,6 +258,7 @@ async function runCrashRecoveryTest(runId: string, workerRef: { proc: ReturnType
       gymId: gym.id,
       trainerId: u1.id,
       leaderId: u2.id,
+      trainerReady: true, leaderReady: true,
       trainerTeam: [casualSet("pikachu")] as never,
       leaderTeam: [casualSet("charizard")] as never,
     },
@@ -287,9 +288,7 @@ async function runCrashRecoveryTest(runId: string, workerRef: { proc: ReturnType
           for (const line of chunk.split("\n")) {
             if (!line.startsWith("|request|")) continue;
             const r = JSON.parse(line.slice(9));
-            if (r.teamPreview) {
-              ws.send(JSON.stringify({ type: "choice", rqid: r.rqid, choice: "team 1" }));
-            } else if (!r.wait && r.active?.[0]?.moves) {
+            if (!r.wait && r.active?.[0]?.moves) {
               res();
             }
           }
@@ -304,14 +303,22 @@ async function runCrashRecoveryTest(runId: string, workerRef: { proc: ReturnType
     connectAndSendTeam("p2", u2.id),
   ]);
 
-  // Verify battle is ACTIVE and has recorded team preview commands in inputLog
+  // Commit one side's choice while the opponent is still deciding.
+  const requestEvent=await db.battleEvent.findFirstOrThrow({where:{battleId:b.id,slot:"p2",data:{contains:"|request|"}},orderBy:{seq:"desc"}});
+  const requestLine=requestEvent.data.split("\n").reverse().find(line=>line.startsWith("|request|"))!;
+  ws2.send(JSON.stringify({type:"choice",rqid:JSON.parse(requestLine.slice(9)).rqid,choice:"move 1"}));
+  for(let i=0;i<100;i++){
+    if(await db.battleAction.count({where:{battleId:b.id}}))break;
+    await new Promise(r=>setTimeout(r,30));
+  }
   const beforeRestart = await db.battle.findUniqueOrThrow({ where: { id: b.id } });
+  if(!beforeRestart.inputLog.length)throw Error("Expected a durable action before restart");
   ws1.close();
   ws2.close();
 
   // Terminate worker with SIGTERM and restart a brand-new worker process!
   const restartStarted = performance.now();
-  workerRef.proc.kill("SIGTERM");
+  workerRef.proc.kill("SIGKILL");
   await new Promise<void>((res) => workerRef.proc.once("exit", () => res()));
   workerRef.proc = spawnWorker();
   await waitForHttp(`http://127.0.0.1:${BATTLE_PORT}/ready`, 15000);
@@ -389,6 +396,17 @@ async function main() {
     throw new Error("Load suite requires isolated pokehunt_codex_test database");
   }
   const runId = randomUUID();
+  if(process.argv.includes("--recovery-only")){
+    const workerRef={proc:spawnWorker()};
+    try{
+      await waitForHttp("http://127.0.0.1:"+BATTLE_PORT+"/ready");
+      const result=await runCrashRecoveryTest(runId,workerRef);
+      await writeFile("docs/prepared-battle-recovery.json",JSON.stringify(result,null,2)+"\n");
+      if(!result.recoveredSuccessfully)throw Error("Recovery failed");
+      console.log(result);
+    }finally{workerRef.proc.kill("SIGTERM");await db.$disconnect();}
+    return;
+  }
   console.log("Starting isolated Next.js production server and Battle worker...");
 
   const nextProc = spawn("npx", ["next", "start", "-H", "127.0.0.1", "-p", String(APP_PORT)], {

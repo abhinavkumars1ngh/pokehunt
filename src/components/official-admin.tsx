@@ -75,7 +75,7 @@ type TeamRocketReport = {
   reward: number;
   allocatedPokemonCount: number;
   allocations: Allocation[];
-  members: { id: string; userId: string; name: string; email: string }[];
+  members: { id: string; userId: string; name: string; email: string; availability:string }[];
   activeBattles: number;
   pendingChallenges: number;
 };
@@ -101,6 +101,18 @@ async function req<T = unknown>(path: string, method = "GET", body?: unknown): P
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "Request failed.");
   return data;
+}
+
+function GymHistory({gymId,official=false}:{gymId:string;official?:boolean}){
+  const [data,setData]=useState<{challenges:{id:string;time:string;trainer:string;leader?:string;status:string;difficulty?:string}[];badges:{id:string;time:string;name:string}[]}|null>(null);
+  const [error,setError]=useState("");
+  return <details onToggle={e=>{if(e.currentTarget.open)void req<NonNullable<typeof data>>("admin/gyms/"+gymId+"/history").then(setData).catch(e=>setError(e.message));}}>
+    <summary>Challenge and battle history</summary>
+    {error && <p role="alert">{error}</p>}
+    {data ? <><ul>{data.challenges.map(c=><li key={c.id}>{new Date(c.time).toLocaleString()} · {c.trainer}{c.leader && " vs "+c.leader} · {c.status} {c.difficulty}</li>)}</ul>
+    {!data.challenges.length && <p>No challenges yet.</p>}
+    {official && <><h3>Badges awarded</h3>{data.badges.length ? <ul>{data.badges.map(b=><li key={b.id}>{b.name} · {new Date(b.time).toLocaleString()}</li>)}</ul>:<p>No badges awarded yet.</p>}</>}</>:<p>Loading history…</p>}
+  </details>;
 }
 
 export function OfficialGymsAdminPanel({
@@ -260,11 +272,12 @@ export function OfficialGymsAdminPanel({
             </button>
           </div>
 
+          <GymHistory key={selectedGym.id} gymId={selectedGym.id} official/>
           <div className="capture-grid" style={{ marginTop: 14 }}>
             <div className="panel capture-card">
               <span className="eyebrow">PERMANENT LEADERS (2 SLOTS)</span>
               <label>
-                Gym Leader 1
+                Primary Gym Leader
                 <select
                   value={selectedGym.leader1?.id || ""}
                   disabled={busy}
@@ -274,7 +287,7 @@ export function OfficialGymsAdminPanel({
                         req(`admin/official-gyms/${selectedGym.id}/leaders`, "POST", {
                           leaderId: e.target.value || null,
                         }),
-                      "Updated Gym Leader 1.",
+                      "Updated Primary Gym Leader.",
                     )
                   }
                 >
@@ -287,7 +300,7 @@ export function OfficialGymsAdminPanel({
                 </select>
               </label>
               <label>
-                Gym Leader 2
+                Sub-Leader
                 <select
                   value={selectedGym.leader2?.id || ""}
                   disabled={busy}
@@ -297,12 +310,12 @@ export function OfficialGymsAdminPanel({
                         req(`admin/official-gyms/${selectedGym.id}/leaders`, "POST", {
                           coLeaderId: e.target.value || null,
                         }),
-                      "Updated Gym Leader 2.",
+                      "Updated Sub-Leader.",
                     )
                   }
                 >
                   <option value="">Unassigned</option>
-                  {leaderUsers.map((u) => (
+                  {[...leaderUsers, ...subUsers].map((u) => (
                     <option key={u.id} value={u.id}>
                       {u.name} ({u.email})
                     </option>
@@ -486,6 +499,7 @@ export function OfficialGymsAdminPanel({
             <div className="capture-grid">
               {[0, 1, 2].map((slotIdx) => {
                 const currentAllocId = draftSlots[slotIdx] || "";
+                const savedSlot=selectedGym.teams[teamTab].slots.find(s=>s.allocationId===currentAllocId);
                 const alloc = selectedGym.allocations.find((a) => a.id === currentAllocId);
                 return (
                   <div key={slotIdx} className="panel capture-card">
@@ -499,6 +513,7 @@ export function OfficialGymsAdminPanel({
                         </div>
                       </div>
                     )}
+                    {savedSlot && <details><summary>Inspect configuration</summary><p>{savedSlot.ability} · {savedSlot.moves.join(" · ")}</p></details>}
                     <select
                       value={currentAllocId}
                       onChange={(e) => {
@@ -578,7 +593,7 @@ export function TeamRocketAdminPanel({
     void load();
   }, []);
 
-  const rocketUsers = users.filter((u) => ["TEAM_ROCKET_MEMBER", "ADMIN"].includes(u.role) && !u.disabled);
+  const rocketUsers = users.filter((u) => u.role === "TEAM_ROCKET_MEMBER" && !u.disabled);
 
   async function runAction(fn: () => Promise<unknown>, okMsg: string) {
     setBusy(true);
@@ -636,6 +651,16 @@ export function TeamRocketAdminPanel({
 
       {ov?.teamRocketEncounters.map((enc) => (
         <section key={enc.id} className="panel">
+          <GymHistory gymId={enc.id}/>
+          <details><summary>Edit encounter</summary><form onSubmit={e=>{
+            e.preventDefault();const fields=new FormData(e.currentTarget);
+            void runAction(()=>req("admin/team-rocket","POST",{id:enc.id,name:fields.get("name"),description:fields.get("description"),reward:Number(fields.get("reward")),available:enc.available}),"Encounter updated.");
+          }}>
+            <label>Name<input name="name" defaultValue={enc.name} required minLength={2} maxLength={60}/></label>
+            <label>Description<input name="description" defaultValue={enc.description} maxLength={300}/></label>
+            <label>Reward points<input name="reward" type="number" min={0} max={1000} defaultValue={enc.reward} required/></label>
+            <button disabled={busy}>Save encounter</button>
+          </form></details>
           <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
             <div>
               <strong>{enc.name}</strong> · {enc.available ? "Active" : "Disabled"} · {enc.reward} pts (No Official Badge)
@@ -663,6 +688,10 @@ export function TeamRocketAdminPanel({
             >
               {enc.available ? "Disable" : "Enable"}
             </button>
+            <button className="secondary" disabled={busy} onClick={()=>{
+              if(window.confirm("Archive "+enc.name+"? Battle history will be kept."))
+                void runAction(()=>req("admin/gyms/"+enc.id,"DELETE",{reason:"Archive encounter"}),"Encounter archived.");
+            }}>Archive encounter</button>
           </div>
           <div className="row" style={{ gap: 8, marginTop: 10, flexWrap: "wrap" }}>
             <select
@@ -741,7 +770,7 @@ export function TeamRocketAdminPanel({
                   )
                 }
               >
-                {m.name} ×
+                {m.name} · {m.availability} ×
               </button>
             ))}
             {enc.allocations.map((a) => (

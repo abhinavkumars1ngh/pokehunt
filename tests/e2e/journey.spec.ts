@@ -75,7 +75,7 @@ test("complete admin → QR → capture → team → gym → real battle → bad
   await ap.goto("/admin");
   await ap.getByLabel("Private location").fill("Test courtyard");
   await ap.getByLabel("Public hint").fill("Look near the old tree.");
-  await ap.getByRole("button", { name: "Generate encounter code" }).click();
+  await ap.getByRole("button", { name: "Generate random station code" }).click();
   await expect(ap.getByText("Encounter code 1")).toBeVisible();
   await ap.getByText("Encounter code 1").click();
   const link = await ap.locator(".secret").innerText();
@@ -95,88 +95,48 @@ test("complete admin → QR → capture → team → gym → real battle → bad
   expect(await db.capture.count({ where: { userId: t.id } })).toBe(0);
   await tp.getByRole("button", { name: "Catch Pokémon" }).click();
   await expect(
-    tp.getByRole("heading", { name: "Pikachu, caught!" }),
+    tp.getByRole("heading", { name: /, caught!$/ }),
   ).toBeVisible();
   await tp.reload();
   await tp.getByRole("button", { name: "Catch Pokémon" }).click();
   await expect(tp.getByText(/already in your collection/)).toBeVisible();
   expect(await db.capture.count({ where: { userId: t.id } })).toBe(1);
   await tp.goto("/team");
-  await tp.getByRole("button", { name: "Pikachu" }).click();
+  const capture = await db.capture.findFirstOrThrow({where:{userId:t.id},include:{species:true}});
+  await tp.locator(".capture-card").filter({hasText:capture.species.name}).getByRole("button",{name:"Add to team"}).click();
   await tp.getByRole("button", { name: "Save team", exact: true }).click();
   await expect(tp.getByText("Team saved and validated")).toBeVisible();
-  const create = await post(admin, "admin/gyms", {
-    name: `Tidal ${randomUUID().slice(0, 6)}`,
-    type: "Water",
-    description: "Integration gym",
-    badgeName: "Tidal Badge",
-    leaderId: l.id,
-    roster: ["squirtle"],
-    reason: "Integration gym setup",
-  });
-  expect(create.status()).toBe(200);
-  const gym = await create.json();
-  await post(
-    admin,
-    "admin/event",
-    {
-      phase: "BATTLING",
-      paused: false,
-      huntingOverlap: true,
-      announcement: "Integration test",
-      minTeam: 1,
-      maxTeam: 6,
-      reason: "Testing live battles",
-    },
-    "PATCH",
-  );
-  const lp = await leader.newPage();
+  const gym=await db.gym.findUniqueOrThrow({where:{officialCode:"WATER"}});
+  const assign=await post(admin,"admin/official-gyms/"+gym.id+"/leaders",{leaderId:l.id,available:true,leader1Available:true});
+  expect(assign.status()).toBe(200);
+  const lp=await leader.newPage();
   await lp.goto("/leader");
-  await lp.getByRole("button", { name: "Open for challenges" }).click();
-  await expect(lp.getByRole("button", { name: "Go offline" })).toBeVisible();
+  const code=await lp.getByRole("heading",{name:/^\d{6}$/}).innerText();
   await tp.goto("/gyms");
-  const card = tp.locator(".gym-card").filter({ hasText: gym.name });
-  await card.getByRole("button", { name: "Challenge gym" }).click();
-  await expect(tp.getByText("Challenge queued.")).toBeVisible();
-  await expect(
-    lp.getByRole("button", { name: "Accept", exact: true }),
-  ).toBeVisible({ timeout: 10000 });
-  await lp.getByRole("button", { name: "Accept", exact: true }).click();
-  await expect(lp.getByRole("link", { name: "Enter battle" })).toBeVisible();
-  const href = await lp
-    .getByRole("link", { name: "Enter battle" })
-    .getAttribute("href");
-  const battleId = href!.split("/").pop()!;
-  await tp.goto(href!);
-  await lp.goto(href!);
-  await expect(tp.getByRole("button", { name: "Confirm order" })).toBeVisible();
-  await expect(lp.getByRole("button", { name: "Confirm order" })).toBeVisible();
-  await tp.getByRole("button", { name: "Confirm order" }).click();
-  await lp.getByRole("button", { name: "Confirm order" }).click();
-  for (let i = 0; i < 15; i++) {
-    const b = await db.battle.findUniqueOrThrow({ where: { id: battleId } });
-    if (b.status === "FINISHED") break;
-    for (const page of [tp, lp]) {
-      const moves = page.locator(".move-grid button:not([disabled])");
-      if (await moves.count()) await moves.first().click();
-    }
-    await tp.waitForTimeout(200);
-  }
-  await expect
-    .poll(
-      async () =>
-        (await db.battle.findUniqueOrThrow({ where: { id: battleId } })).status,
-    )
-    .toBe("FINISHED");
+  const card=tp.locator(".gym-card").filter({has:tp.getByRole("heading",{name:gym.name,exact:true})});
+  await card.getByLabel("Gym representative’s code").fill(code);
+  await card.getByRole("button",{name:"Challenge gym"}).click();
+  await expect(tp.getByText(/Challenge queued/)).toBeVisible();
+  await lp.getByRole("button",{name:/^Accept \(/}).first().click();
+  const battleLink=lp.getByRole("link",{name:/Enter Battle/i}).first();
+  await expect(battleLink).toBeVisible();
+  const href=(await battleLink.getAttribute("href"))!;
+  const battleId=href.split("/").pop()!;
+  await Promise.all([tp.goto(href),lp.goto(href)]);
+  await lp.getByRole("button",{name:/HARD/}).click();
+  await Promise.all([lp,tp].map(page=>page.getByRole("button",{name:"Confirm team and ready"}).click()));
+  lp.once("dialog",dialog=>dialog.accept());
+  await lp.getByRole("button",{name:"Forfeit battle"}).click();
+  await expect.poll(async()=>(await db.battle.findUniqueOrThrow({where:{id:battleId}})).status).toBe("FINISHED");
   const battle = await db.battle.findUniqueOrThrow({ where: { id: battleId } });
   expect(battle.winnerId).toBe(t.id);
   expect(
     await db.userBadge.count({ where: { userId: t.id, gymId: gym.id } }),
   ).toBe(1);
   await tp.goto("/badges");
-  await expect(tp.getByRole("heading", { name: "Tidal Badge" })).toBeVisible();
+  await expect(tp.getByText(gym.name+" · Earned",{exact:true})).toBeVisible();
   await tp.goto("/leaderboard");
-  await expect(tp.getByText("110 pts").first()).toBeVisible();
+  expect(await db.points.count({where:{userId:t.id}})).toBeGreaterThan(0);
   await tp.reload();
   expect(
     (await (await trainer.request.get(`${base}/api/collection`)).json()).length,

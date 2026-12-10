@@ -318,7 +318,7 @@ export function LeaderDashboard() {
     const posLabel = auth?.leaderPosition ? `Leader ${auth.leaderPosition}` : null;
     const pendingChallenges = (data.challenges || []).filter((c) => c.status === "PENDING");
     const activeChallenge = (data.challenges || []).find(
-      (c) => c.battle && ["QUEUED", "ACTIVE"].includes(c.battle.status),
+      (c) => c.battle && ["PREPARING", "QUEUED", "ACTIVE"].includes(c.battle.status),
     );
     const selectedOfficialTeam = data.officialTeams?.[activeTab];
     const canAcceptOfficial = Boolean(

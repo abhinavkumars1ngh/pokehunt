@@ -282,6 +282,7 @@ model SubLeaderAssignment {
   @@index([gymId,status,position])
 }
 model TeamRocketMembership {
+  available Boolean @default(true)
   id String @id @default(cuid())
   gymId String
   userId String
@@ -336,6 +337,10 @@ model Battle {
   gymId String
   trainerId String
   leaderId String
+  trainerDraft String[] @default([])
+  leaderDraft String[] @default([])
+  trainerReady Boolean @default(false)
+  leaderReady Boolean @default(false)
   trainerTeam Json
   leaderTeam Json
   difficulty GymDifficulty?

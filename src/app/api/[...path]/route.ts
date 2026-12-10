@@ -1,3 +1,4 @@
+import { prepareBattle } from "@/lib/preparation";
 import { NextRequest, NextResponse } from "next/server";
 import { readdir, readFile, stat } from "node:fs/promises";
 import os from "node:os";
@@ -568,7 +569,7 @@ async function handle(req: NextRequest) {
               },
             }),
             db.battle.findMany({
-              where: { status: { in: ["QUEUED", "ACTIVE"] } },
+              where: { status: { in: ["PREPARING", "QUEUED", "ACTIVE"] } },
               select: { gymId: true, leaderPosition: true },
             }),
             db.subLeaderAssignment.findMany({
@@ -577,7 +578,7 @@ async function handle(req: NextRequest) {
             }),
             db.teamRocketMembership.groupBy({
               by: ["gymId"],
-              where: { active: true },
+              where: { active: true, available:true },
               _count: { _all: true },
             }),
           ]);
@@ -690,7 +691,7 @@ async function handle(req: NextRequest) {
                 select: { userId: true },
               }),
               tx.teamRocketMembership.findMany({
-                where: { gymId: gym.id, active: true },
+                where: { gymId: gym.id, active: true, available:true },
                 select: { userId: true },
               }),
             ]);
@@ -722,12 +723,14 @@ async function handle(req: NextRequest) {
               where: { userId: user.id, active: true },
               include: { members: true },
             });
+            if(gym.category === "LEGACY"){
             ensure(team, "Select an active team first.");
             await ownedSets(
               user.id,
               team.members.map((m) => m.captureId),
               tx,
             );
+            }
             const pending = await tx.challenge.findFirst({
               where: {
                 trainerId: user.id,
@@ -772,7 +775,7 @@ async function handle(req: NextRequest) {
     if (path[0] === "gym-leader") {
       requireRole(user, "GYM_LEADER", "SUB_LEADER", "TEAM_ROCKET_MEMBER", "ADMIN");
       const repAuth = await resolveRepresentativeAuthorization(user.id);
-      if (route === "gym-leader/dashboard" && !repAuth.authorized && !repAuth.establishmentId) {
+      if (route === "gym-leader/dashboard" && !repAuth.authorized) {
         return json({
           auth: repAuth,
           entryCode: "",
@@ -915,7 +918,7 @@ async function handle(req: NextRequest) {
               : repAuth.leaderPosition === 2
                 ? gym.leader2Available
                 : false
-            : gym.available;
+            : gym.category === "TEAM_ROCKET" ? (await db.teamRocketMembership.findUnique({where:{gymId_userId:{gymId:gym.id,userId:user.id}}}))?.available ?? false : gym.available;
         return json({
           auth: repAuth,
           entryCode: repAuth.authorized ? gymEntryCode(gym.id, user.id) : "",
@@ -929,7 +932,7 @@ async function handle(req: NextRequest) {
           battleHistory,
           challenges: repAuth.authorized
             ? await db.challenge.findMany({
-                where: { gymId: gym.id },
+                where: { gymId: gym.id, OR: [{status:"PENDING"},{ battle:{is:{leaderId:user.id,status:{in:["PREPARING","QUEUED","ACTIVE"]}}}}] },
                 include: { battle: { select: { id: true, status: true, difficulty: true } } },
                 orderBy: { createdAt: "asc" },
                 take: 100,
@@ -1033,6 +1036,10 @@ async function handle(req: NextRequest) {
       }
       if (route === "gym-leader/availability" && method === "PATCH") {
         const nextAvail = z.boolean().parse(body.available);
+        if(gym.category==="TEAM_ROCKET"){
+          const member=await db.teamRocketMembership.update({where:{gymId_userId:{gymId:gym.id,userId:user.id},active:true},data:{available:nextAvail}});
+          sharedCache.invalidate("gyms:"); return json(member);
+        }
         const updated = await db.gym.update({
           where: { id: gym.id },
           data:
@@ -1150,6 +1157,8 @@ async function handle(req: NextRequest) {
             const freshGym = await tx.gym.findUniqueOrThrow({
               where: { id: gym.id },
             });
+            if(freshGym.category==="TEAM_ROCKET")ensure(await tx.teamRocketMembership.count({where:{userId:user.id,gymId:gym.id,active:true,available:true}}),"Set yourself available before accepting a challenge.");
+            if(freshGym.category==="OFFICIAL_GYM")ensure(txAuth.leaderPosition===1?freshGym.leader1Available:freshGym.leader2Available,"Set yourself available before accepting a challenge.");
             ensure(freshGym.available, "Gym is currently closed.", 400);
             const trainer = await tx.user.findUniqueOrThrow({
               where: { id: challenge.trainerId },
@@ -1160,7 +1169,7 @@ async function handle(req: NextRequest) {
             );
             const active = await tx.battle.findFirst({
               where: {
-                status: { in: ["QUEUED", "ACTIVE"] },
+                status: { in: ["PREPARING", "QUEUED", "ACTIVE"] },
                 OR: [
                   { leaderId: user.id },
                   { trainerId: challenge.trainerId },
@@ -1175,10 +1184,10 @@ async function handle(req: NextRequest) {
               where: { userId: challenge.trainerId, active: true },
               include: { members: { orderBy: { position: "asc" } } },
             });
-            ensure(team, "Trainer needs an active team.");
-            const sets = await ownedSets(
+            if(freshGym.category === "LEGACY") ensure(team, "Trainer needs an active team.");
+            const sets = freshGym.category !== "LEGACY" ? [] : await ownedSets(
               challenge.trainerId,
-              team.members.map((m) => m.captureId),
+              team!.members.map((m) => m.captureId),
               tx,
             );
             const rules = extractEventRules(event);
@@ -1219,15 +1228,7 @@ async function handle(req: NextRequest) {
                 `${freshGym.name} ${chosenDifficulty} Team contains unallocated or revoked Pokémon.`,
                 403,
               );
-              leaderSets = officialTeam.slots.map((s) => {
-                const validated = validatePokemonMoveset(
-                  s.allocation.speciesId,
-                  s.moves,
-                  rules,
-                  s.ability ?? undefined,
-                );
-                return validated.set;
-              });
+              leaderSets = officialTeam.slots.map(s => structuredClone(s.set) as unknown as PokemonSet);
               validateTeamWithRules(leaderSets, {
                 ...rules,
                 minTeam: OFFICIAL_TEAM_SIZE,
@@ -1329,11 +1330,15 @@ async function handle(req: NextRequest) {
               data: { status: "ACCEPTED" },
             });
             return tx.battle.create({
+              select:{id:true,status:true,challengeId:true},
               data: {
                 challengeId: challenge.id,
                 gymId: freshGym.id,
                 trainerId: challenge.trainerId,
                 leaderId: user.id,
+                status:freshGym.category === "LEGACY" ? "QUEUED" : "PREPARING",
+                trainerDraft:team?.members.map(m=>m.captureId) ?? [],
+                leaderDraft:leaderSets.map(s=>toId(s.species)),
                 trainerTeam: asJson(structuredClone(sets)),
                 leaderTeam: asJson(structuredClone(leaderSets)),
                 difficulty: chosenDifficulty,
@@ -1379,6 +1384,7 @@ async function handle(req: NextRequest) {
         "Battle not found.",
         404,
       );
+      if(path[2] === "prepare" && ["POST","GET"].includes(method)) return json(await prepareBattle(battle.id,user.id,method==="POST"?body:null));
       if (path[2] === "events" && method === "GET")
         return json(
           await db.battleEvent.findMany({
@@ -1456,6 +1462,14 @@ async function handle(req: NextRequest) {
     }
     if (path[0] === "admin") {
       requireRole(user, "ADMIN");
+      if(path[1]==="gyms" && path[2] && path[3]==="history" && method==="GET"){
+        const gymId=id.parse(path[2]);
+        const rows=await db.challenge.findMany({where:{gymId},orderBy:{createdAt:"desc"},take:100,select:{id:true,createdAt:true,status:true,trainerId:true,battle:{select:{id:true,status:true,difficulty:true,leaderId:true,winnerId:true}}}});
+        const badges=await db.userBadge.findMany({where:{gymId},orderBy:{createdAt:"desc"},take:100,select:{createdAt:true,user:{select:{name:true}},battleId:true}});
+        const users=await db.user.findMany({where:{id:{in:rows.flatMap(r=>[r.trainerId,...(r.battle?[r.battle.leaderId]:[])])}},select:{id:true,name:true}});
+        const names=new Map(users.map(u=>[u.id,u.name]));
+        return json({challenges:rows.map(r=>({id:r.id,time:r.createdAt,trainer:names.get(r.trainerId),leader:r.battle && names.get(r.battle.leaderId),status:r.battle?.status ?? r.status,difficulty:r.battle?.difficulty})),badges:badges.map(b=>({id:b.battleId,time:b.createdAt,name:b.user.name}))});
+      }
       if (path[1] === "allocations" && path[2] && method === "GET") {
         const leaderId = id.parse(path[2]);
         const [catalog, captures, history] = await Promise.all([
@@ -1540,10 +1554,15 @@ async function handle(req: NextRequest) {
             if (!lid) continue;
             const u = await tx.user.findUnique({ where: { id: lid } });
             ensure(
-              u && ["GYM_LEADER", "ADMIN"].includes(u.role) && !u.disabled,
-              "Assigned leader must have an active Gym Leader or Admin account.",
+              u && (["GYM_LEADER", "ADMIN"].includes(u.role) || (lid === nextL2 && u.role === "SUB_LEADER")) && !u.disabled,
+              "Select an active account eligible for this leader position.",
             );
           }
+          const assignedIds = [nextL1,nextL2].filter((v): v is string => !!v);
+          const elsewhere = await tx.gym.findFirst({where:{id:{not:gym.id},deletedAt:null,OR:[{leaderId:{in:assignedIds}},{coLeaderId:{in:assignedIds}}]}});
+          ensure(!elsewhere,"A selected leader already represents another gym.",409);
+          const covering=await tx.subLeaderAssignment.count({where:{userId:{in:assignedIds},status:{in:["ACTIVE","PENDING"]}}});
+          ensure(!covering,"End the selected leader’s substitution before assigning a permanent position.",409);
           const saved = await tx.gym.update({
             where: { id: gym.id },
             data: {
@@ -2069,7 +2088,7 @@ async function handle(req: NextRequest) {
         return json(await transaction(async tx => {
           await tx.$queryRaw`SELECT id FROM "User" WHERE id=${playerId} FOR UPDATE`;
           await tx.user.findUniqueOrThrow({where:{id:playerId}});
-          ensure(!await tx.battle.count({where:{OR:[{trainerId:playerId},{leaderId:playerId}],status:{in:["ACTIVE","QUEUED"]}}}), "Finish this player’s current battle before resetting progress.");
+          ensure(!await tx.battle.count({where:{OR:[{trainerId:playerId},{leaderId:playerId}],status:{in:["PREPARING","ACTIVE","QUEUED"]}}}), "Finish this player’s current battle before resetting progress.");
           const collection = scope === "collection" || scope === "all";
           if (scope === "teams" || collection) {
             await tx.challenge.updateMany({where:{trainerId:playerId,status:"PENDING"},data:{status:"DECLINED"}});
@@ -2219,7 +2238,9 @@ async function handle(req: NextRequest) {
       if (path[1] === "gyms" && path.length === 3 && method === "DELETE") {
         return json(await transaction(async tx => {
           const gymId = path[2];
-          ensure(!await tx.battle.count({where:{gymId,status:{in:["QUEUED","ACTIVE"]}}}), "Finish the current battle before deleting this gym.");
+          const gym = await tx.gym.findUniqueOrThrow({where:{id:gymId}});
+          ensure(gym.category !== "OFFICIAL_GYM","Official gyms are permanent.");
+          ensure(!await tx.battle.count({where:{gymId,status:{in:["PREPARING","QUEUED","ACTIVE"]}}}), "Finish the current battle before deleting this gym.");
           await tx.gym.update({where:{id:gymId,deletedAt:null},data:{deletedAt:new Date(),available:false,leaderId:null,coLeaderId:null}});
           await tx.challenge.updateMany({where:{gymId,status:"PENDING"},data:{status:"DECLINED"}});
           await audit(tx,"gym.delete",gymId);

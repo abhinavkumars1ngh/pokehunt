@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import {BattlePreparation} from "./battle-preparation";
 import eventSpecies from "../lib/event-species.json";
 import {
   ActiveHpSnapshot,
@@ -62,6 +63,9 @@ type Request = {
   };
 };
 export function BattleArena({ id }: { id: string }) {
+  return <BattlePreparation key={id} id={id}><LiveBattle id={id}/></BattlePreparation>;
+}
+function LiveBattle({id}:{id:string}){
   const [gymType, setGymType] = useState("");
   const [difficulty, setDifficulty] = useState<string | null>(null);
   const [localSlot, setLocalSlot] = useState<SideKey | null>(null);
@@ -320,14 +324,10 @@ export function BattleArena({ id }: { id: string }) {
         </h2>
         {!ended && request?.teamPreview && (
           <div className="actions">
-            <label>
-              Team order (slot numbers)
-              <input
-                value={order}
-                onChange={(e) => setOrder(e.target.value)}
-                maxLength={6}
-              />
-            </label>
+            {order.split("").map((n,i)=>{
+              const species=request.side?.pokemon[Number(n)-1]?.details.split(",")[0]||"";
+              return <button className="secondary" key={n} disabled={!i} onClick={()=>setOrder(n+order.replace(n,""))}><FighterSprite name={species}/>{species} · {i===0?"Lead":"Make lead"}</button>;
+            })}
             <button onClick={() => choice(`team ${order}`)}>
               Confirm order
             </button>

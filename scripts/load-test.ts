@@ -96,7 +96,7 @@ async function main() {
     connections,
   };
   await writeFile(
-    "docs/load-results.json",
+    process.argv.includes("--major-gyms") ? "docs/major-gym-http-results.json" : "docs/load-results.json",
     JSON.stringify(result, null, 2) + "\n",
   );
   console.log(JSON.stringify(result, null, 2));

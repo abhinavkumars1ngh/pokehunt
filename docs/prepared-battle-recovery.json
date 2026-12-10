@@ -1,0 +1,12 @@
+{
+  "battleId": "cmxhuanvz0006d0vsf8xlo92q",
+  "statusBeforeRestart": "ACTIVE",
+  "inputLogBeforeRestart": 1,
+  "fencingTokenBeforeRestart": 1,
+  "restartMs": 868,
+  "statusAfterRecovery": "FINISHED",
+  "fencingTokenAfterRecovery": 2,
+  "winnerId": "cmxhuanvj0002d0vsu54x05bs",
+  "badgeCount": 0,
+  "recoveredSuccessfully": true
+}

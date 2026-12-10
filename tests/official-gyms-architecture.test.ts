@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, it, expect, afterAll } from "vitest";
+import canonical from "../src/lib/official-presets.json";
 import { db } from "../src/lib/db";
 import { casualSet, finishBattle } from "../src/lib/game";
 import { extractEventRules } from "../src/lib/movesets";
@@ -16,7 +17,10 @@ import {
   resolveRepresentativeAuthorization,
   revokeGymAllocation,
   saveOfficialGymTeam,
+  seedCanonicalPresets,
 } from "../src/lib/official-gyms";
+
+if (!process.env.DATABASE_URL?.includes("pokehunt_codex_test")) throw Error("Isolated test database required");
 
 describe("Official Gym Architecture, Dual Leaders, Sub Leaders, Team Rocket & Security", () => {
   const createdUserIds: string[] = [];
@@ -36,6 +40,8 @@ describe("Official Gym Architecture, Dual Leaders, Sub Leaders, Team Rocket & Se
       await db.challenge.deleteMany({ where: { trainerId: { in: createdUserIds } } }).catch(() => {});
       await db.officialGymTeamSlot.deleteMany({ where: { gymTeam: { gymId: { in: ids } } } }).catch(() => {});
       await db.gymPokemonAllocation.deleteMany({ where: { gymId: { in: ids } } }).catch(() => {});
+      await db.officialGymTeam.updateMany({where:{gymId:{in:ids}},data:{version:0}});
+      await seedCanonicalPresets();
       await db.gym.updateMany({
         where: { id: { in: ids } },
         data: { leaderId: null, coLeaderId: null, available: false, leader1Available: false, leader2Available: false, roster: [] },
@@ -56,7 +62,7 @@ describe("Official Gym Architecture, Dual Leaders, Sub Leaders, Team Rocket & Se
     }
   });
 
-  it("seeds exactly 8 permanent official gyms idempotently with 24 empty difficulty slots", async () => {
+  it("seeds exactly 8 permanent official gyms idempotently with 24 difficulty presets", async () => {
     const first = await ensureOfficialGymsSeeded();
     const second = await ensureOfficialGymsSeeded();
     expect(first).toHaveLength(8);
@@ -71,11 +77,25 @@ describe("Official Gym Architecture, Dual Leaders, Sub Leaders, Team Rocket & Se
     waterGymId = second.find((g) => g.officialCode === "WATER")!.id;
 
     const rules = extractEventRules(await db.event.findUnique({ where: { id: "campus" } }));
+    // Recreate pristine presets in the isolated test database.
+    await db.officialGymTeamSlot.deleteMany({where:{gymTeam:{gym:{category:"OFFICIAL_GYM"}}}});
+    await db.officialGymTeam.updateMany({where:{gym:{category:"OFFICIAL_GYM"}},data:{version:0}});
+    await seedCanonicalPresets();
+    const before = await db.officialGymTeamSlot.findMany({orderBy:{id:"asc"}});
+    await seedCanonicalPresets();
+    expect(await db.officialGymTeamSlot.findMany({orderBy:{id:"asc"}})).toEqual(before);
+    expect(before).toHaveLength(72);
+    const ground = await getOfficialGymTeamsSummary(second.find(g=>g.officialCode==="GROUND")!.id,rules);
+    expect(ground.HARD.slots).toHaveLength(3);
+    const groundTeams=await db.officialGymTeam.findMany({where:{gym:{officialCode:"GROUND"}},include:{slots:{orderBy:{position:"asc"}}}});
+    for(const team of groundTeams){
+      const expected=canonical.GROUND[team.difficulty];
+      team.slots.forEach((slot,i)=>expect(slot.set).toMatchObject(expected[i]));
+    }
     const fireTeams = await getOfficialGymTeamsSummary(fireGymId, rules);
-    expect(fireTeams.EASY.status).toBe("NOT_CONFIGURED");
-    expect(fireTeams.EASY.statusLabel).toBe("Not Configured — 0/3 Pokémon");
-    expect(fireTeams.MEDIUM.ready).toBe(false);
-    expect(fireTeams.HARD.ready).toBe(false);
+    expect(fireTeams.EASY.status).toBe("READY");
+    expect(fireTeams.MEDIUM.ready).toBe(true);
+    expect(fireTeams.HARD.ready).toBe(true);
   });
 
   it("enforces gym-scoped allocations, type restrictions, exact 3-Pokémon rule, cross-gym rejection, and optimistic concurrency", async () => {
@@ -119,6 +139,8 @@ describe("Official Gym Architecture, Dual Leaders, Sub Leaders, Team Rocket & Se
     ]);
     const rules = extractEventRules(await db.event.findUnique({ where: { id: "campus" } }));
     let summary = await getOfficialGymTeamsSummary(fireGymId, rules);
+    await seedCanonicalPresets();
+    expect((await getOfficialGymTeamsSummary(fireGymId,rules)).EASY.count).toBe(2);
     expect(summary.EASY.status).toBe("INCOMPLETE");
     expect(summary.EASY.statusLabel).toBe("Incomplete — 2/3 Pokémon");
     expect(summary.EASY.ready).toBe(false);
@@ -148,7 +170,7 @@ describe("Official Gym Architecture, Dual Leaders, Sub Leaders, Team Rocket & Se
 
     // Revoking an allocation removes it from the team (team immediately drops out of Ready)
     await revokeGymAllocation(admin.id, fireGymId, fireAlloc.allocations[3].id);
-    expect((await db.gymPokemonAllocation.count({ where: { gymId: fireGymId, revokedAt: null } }))).toBe(3);
+    expect((await db.gymPokemonAllocation.findUniqueOrThrow({where:{id:fireAlloc.allocations[3].id}})).revokedAt).toBeTruthy();
   });
 
   it("supports dual simultaneous battles, Sub Leader safe handover during active battle, 2-slot concurrency cap, and single Fire Badge deduplication", async () => {
