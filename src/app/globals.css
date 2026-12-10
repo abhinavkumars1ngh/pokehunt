@@ -413,6 +413,7 @@ main {
   margin-top: 17px;
 }
 .hero-art {
+  pointer-events: none;
   position: relative;
   display: flex;
   align-items: center;
